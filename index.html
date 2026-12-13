@@ -5299,16 +5299,14 @@ window.STORAGE = (function () {
     safeWrite(KEYS.RECORDS, []);
   }
 
-  // ---- 榮譽排行榜運算 ----
+  // ---- 榮譽排行榜（龍虎榜）運算：僅計算本校已登記學生 ----
   function getLeaderboard(scope = "all") {
     const records = getRecords();
     const map = {};
     records.forEach(r => {
+      if (r.role !== "student") return;
       if (scope === "exam" && r.lessonId !== "cross_exam") return;
-      if (scope === "students" && r.role !== "student") return;
-      const key = r.role === "student"
-        ? `${r.year}_${r.className}_${r.classNo}_${r.name}`
-        : `guest_${r.email}_${r.name}`;
+      const key = `${r.year}_${r.className}_${r.classNo}_${r.name}`;
       if (!map[key]) {
         map[key] = {
           key,
@@ -5694,7 +5692,7 @@ window.STORAGE = (function () {
     } else if (state.user.role === "student") {
       userBadge.textContent = `🎓 ${state.user.className}(${state.user.classNo}) ${state.user.name}`;
     } else if (state.user.role === "guest") {
-      userBadge.textContent = `🧭 訪客：${state.user.name}`;
+      userBadge.textContent = "🧭 訪客試玩模式";
     } else if (state.user.role === "super_admin") {
       userBadge.textContent = "👑 超級管理員 YK CHO";
     } else if (state.user.role === "teacher") {
@@ -5734,7 +5732,7 @@ window.STORAGE = (function () {
             <button class="role-card guest-card" id="btnRoleGuest">
               <span class="role-emoji">🧭</span>
               <h2 class="role-name">訪客</h2>
-              <p class="role-desc">填寫姓名及電郵登入體驗<br/>練習紀錄將同步記錄於後台</p>
+              <p class="role-desc">免填資料・一鍵即時試玩<br/>不收集個人資料・不計入龍虎榜</p>
             </button>
           </div>
         </section>
@@ -5743,7 +5741,19 @@ window.STORAGE = (function () {
 
     document.getElementById("btnRoleStudent").onclick = () => navigate("student_login");
     document.getElementById("btnRoleTeacher").onclick = () => navigate("teacher_gate");
-    document.getElementById("btnRoleGuest").onclick = () => navigate("guest_login");
+    document.getElementById("btnRoleGuest").onclick = () => {
+      state.user = {
+        role: "guest",
+        name: "訪客",
+        email: "",
+        year: "訪客",
+        className: "訪客",
+        classNo: "-"
+      };
+      state.hubTab = "lessons";
+      showToast("歡迎進入訪客試玩模式！試玩不會記錄個人資料或計入龍虎榜。");
+      navigate("student_hub");
+    };
   }
 
   // =========================================================================
@@ -6111,30 +6121,37 @@ window.STORAGE = (function () {
       `;
     }
 
+    const isGuest = state.user.role === "guest";
     root.innerHTML = `
-      <div class="stats-grid">
-        <div class="stat-card">
-          <div class="stat-label">你好，挑戰者</div>
-          <div class="stat-value" style="font-size:20px;">${esc(state.user.name)}</div>
+      ${isGuest ? `
+        <div class="hint-panel" style="margin-bottom:16px;display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;">
+          <span>🧭 <strong>訪客即時試玩模式</strong>：你可免費體驗全部五篇溫習工具、遊戲練習及 100 分綜合小測；系統不會收集你的資料，試玩成績亦不會寫入後台或龍虎榜。</span>
         </div>
-        <div class="stat-card">
-          <div class="stat-label">已完成練習／小測</div>
-          <div class="stat-value">${myRecords.length} <span style="font-size:14px;font-weight:600;">次</span></div>
+      ` : `
+        <div class="stats-grid">
+          <div class="stat-card">
+            <div class="stat-label">你好，挑戰者</div>
+            <div class="stat-value" style="font-size:20px;">${esc(state.user.name)}</div>
+          </div>
+          <div class="stat-card">
+            <div class="stat-label">已完成練習／小測</div>
+            <div class="stat-value">${myRecords.length} <span style="font-size:14px;font-weight:600;">次</span></div>
+          </div>
+          <div class="stat-card">
+            <div class="stat-label">我的榮譽積分</div>
+            <div class="stat-value" style="color:var(--cinnabar);">${myXp}</div>
+          </div>
+          <div class="stat-card">
+            <div class="stat-label">目前排行榜名次</div>
+            <div class="stat-value" style="color:var(--jade);">${myRankIdx >= 0 ? `第 ${myRankIdx + 1} 名` : "未上榜"}</div>
+          </div>
         </div>
-        <div class="stat-card">
-          <div class="stat-label">我的榮譽積分</div>
-          <div class="stat-value" style="color:var(--cinnabar);">${myXp}</div>
-        </div>
-        <div class="stat-card">
-          <div class="stat-label">目前排行榜名次</div>
-          <div class="stat-value" style="color:var(--jade);">${myRankIdx >= 0 ? `第 ${myRankIdx + 1} 名` : "未上榜"}</div>
-        </div>
-      </div>
+      `}
 
       <div class="tabs">
         <button class="tab-btn ${state.hubTab === "lessons" ? "active" : ""}" data-tab="lessons">📖 篇章溫習與練習</button>
-        <button class="tab-btn ${state.hubTab === "leaderboard" ? "active" : ""}" data-tab="leaderboard">🏆 榮譽排行榜</button>
-        <button class="tab-btn ${state.hubTab === "history" ? "active" : ""}" data-tab="history">📊 我的成績紀錄</button>
+        <button class="tab-btn ${state.hubTab === "leaderboard" ? "active" : ""}" data-tab="leaderboard">🏆 學生龍虎榜</button>
+        ${!isGuest ? `<button class="tab-btn ${state.hubTab === "history" ? "active" : ""}" data-tab="history">📊 我的成績紀錄</button>` : ""}
       </div>
 
       ${tabBody}
@@ -7145,23 +7162,25 @@ window.STORAGE = (function () {
     const durationSec = Math.floor((Date.now() - qz.startedAt) / 1000);
     const pct = qz.totalMax > 0 ? Math.round((qz.earnedSoFar / qz.totalMax) * 100) : 0;
 
-    // 寫入成績與後台紀錄（學生及訪客一律記錄！）
-    window.STORAGE.addRecord({
-      role: state.user.role,
-      year: state.user.year,
-      className: state.user.className,
-      classNo: state.user.classNo,
-      name: state.user.name,
-      email: state.user.email,
-      lessonId: qz.lessonId,
-      lessonTitle: qz.lessonTitle,
-      modeLabel: qz.modeLabel + (timedOut ? "（逾時交卷）" : ""),
-      score: qz.earnedSoFar,
-      maxScore: qz.totalMax,
-      percentage: pct,
-      durationSec,
-      details: qz.results
-    });
+    // 僅記錄已登入之本校學生至後台與龍虎榜；訪客屬純試玩體驗，不收集亦不寫入紀錄
+    if (state.user && state.user.role === "student") {
+      window.STORAGE.addRecord({
+        role: state.user.role,
+        year: state.user.year,
+        className: state.user.className,
+        classNo: state.user.classNo,
+        name: state.user.name,
+        email: state.user.email,
+        lessonId: qz.lessonId,
+        lessonTitle: qz.lessonTitle,
+        modeLabel: qz.modeLabel + (timedOut ? "（逾時交卷）" : ""),
+        score: qz.earnedSoFar,
+        maxScore: qz.totalMax,
+        percentage: pct,
+        durationSec,
+        details: qz.results
+      });
+    }
 
     qz.finalDuration = durationSec;
     qz.finalPct = pct;
@@ -7207,6 +7226,7 @@ window.STORAGE = (function () {
         <div class="fb-keypoint" style="max-width:640px;margin:0 auto 20px;text-align:left;">
           <strong>👩‍🏫 老師的鼓勵與讚賞：</strong>${esc(message)}
         </div>
+        ${state.user && state.user.role === "guest" ? `<p style="font-size:13.5px;color:var(--ink-muted);margin:-10px 0 18px;">🧭 訪客試玩模式：本次成績僅供即時檢視，不會儲存至後台或計入學生龍虎榜。</p>` : ""}
 
         <div style="display:flex;justify-content:center;gap:10px;flex-wrap:wrap;margin-bottom:22px;">
           <button id="btnRetryQuiz" class="btn btn-cinnabar">🎲 再挑戰一次（全新隨機次序）</button>
