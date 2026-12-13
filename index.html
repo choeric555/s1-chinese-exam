@@ -1244,7 +1244,7 @@ window.APP_CONFIG = {
 
   // 若老師已按教學部署 Google Apps Script 雲端後端，可將 Web App 網址貼於此引號內，
   // 上載網站後全校學生手機均會自動連線同步至 Google Sheet（亦可於「超級管理員後台」設定）。
-  defaultCloudApiUrl: "",
+  defaultCloudApiUrl: "https://script.google.com/macros/s/AKfycbwQprVrFIkzk1IrW9EELnp-BSwNi6Kz9Uc0FPJ9cyAVw_i_EjtuOM9VILesEQUwqqgKZA/exec",
 
   // 預設超級管理員密碼（留空 "" 代表按「超級管理員」即可直接進入後台，符合精簡快捷要求；
   // 若老師日後想防止學生誤按進入，可於後台設定頁開啟 PIN 碼保護或在此填寫數字）。
@@ -5223,25 +5223,50 @@ window.STORAGE = (function () {
       if (!resp.ok) return { ok: false, reason: "連線回應錯誤" };
       const data = await resp.json();
       if (Array.isArray(data.students) && data.students.length > 0) {
-        // 合併雲端與預載名單
         const merged = [...data.students];
+        merged.sort((a, b) => a.year.localeCompare(b.year) || a.className.localeCompare(b.className) || (Number(a.classNo) - Number(b.classNo)));
         safeWrite(KEYS.STUDENTS, merged);
       }
       if (Array.isArray(data.teachers)) {
-        safeWrite(KEYS.TEACHERS, data.teachers);
+        if (data.teachers.length === 0) {
+          // 首次接駁：若雲端老師表仍是空白，將本機先前已登記的真實老師自動補傳至雲端
+          const localReal = getTeachers().filter(t => t.email && t.email !== "teacher@hmtgss.edu.hk");
+          for (const t of localReal) {
+            pushToCloud("addTeacher", t);
+          }
+        } else {
+          const byEmail = new Map();
+          data.teachers.forEach(t => byEmail.set(String(t.email || "").trim().toLowerCase(), t));
+          safeWrite(KEYS.TEACHERS, Array.from(byEmail.values()));
+        }
       }
       if (Array.isArray(data.records)) {
-        // 按 id 去重合併本地未上傳紀錄
+        // 按 id 去重合併本地未上傳紀錄，並把本機獨有紀錄補傳到雲端
         const localRecs = getRecords();
         const byId = new Map();
         data.records.forEach(r => byId.set(r.id, r));
-        localRecs.forEach(r => { if (!byId.has(r.id)) byId.set(r.id, r); });
+        localRecs.forEach(r => {
+          if (!byId.has(r.id)) {
+            byId.set(r.id, r);
+            pushToCloud("addRecord", r);
+          }
+        });
         const allRecs = Array.from(byId.values()).sort((a, b) => String(b.isoTime || "").localeCompare(String(a.isoTime || "")));
         safeWrite(KEYS.RECORDS, allRecs);
       }
       return { ok: true, counts: { students: getStudents().length, teachers: getTeachers().length, records: getRecords().length } };
     } catch (e) {
       return { ok: false, reason: e.message || "無法連線至 Google 雲端" };
+    }
+  }
+
+  // 將本機所有一般老師名單推送至雲端（方便老師首次接駁雲端後一鍵上傳之前登記的老師）
+  async function pushLocalTeachersToCloud() {
+    const teachers = getTeachers();
+    for (const t of teachers) {
+      if (t.email && t.email !== "teacher@hmtgss.edu.hk") {
+        await pushToCloud("addTeacher", t);
+      }
     }
   }
 
@@ -5334,6 +5359,7 @@ window.STORAGE = (function () {
     clearAllRecords,
     getLeaderboard,
     syncFromCloud,
+    pushLocalTeachersToCloud,
     exportRecordsCSV,
     exportRecordsTXT
   };
@@ -5790,13 +5816,23 @@ window.STORAGE = (function () {
       }
     };
 
-    document.getElementById("btnGeneralTeacher").onclick = () => {
+    document.getElementById("btnGeneralTeacher").onclick = async () => {
       const email = document.getElementById("teacherEmailInput").value.trim().toLowerCase();
       if (!email) {
         showToast("請先輸入你已登記的電郵地址！");
         return;
       }
-      const found = window.STORAGE.findTeacherByEmail(email);
+      const btn = document.getElementById("btnGeneralTeacher");
+      let found = window.STORAGE.findTeacherByEmail(email);
+      // 若已接駁雲端且本機暫未找到，立即向 Google Sheet 實時拉取最新老師名單再核對
+      if (!found && window.STORAGE.getSettings().cloudApiUrl) {
+        btn.disabled = true;
+        btn.textContent = "正在從雲端核對名單…";
+        await window.STORAGE.syncFromCloud();
+        found = window.STORAGE.findTeacherByEmail(email);
+        btn.disabled = false;
+        btn.textContent = "一般老師登入 ➔";
+      }
       if (!found) {
         showToast("此電郵尚未登記，請聯絡超級管理員（YK CHO）於管理後台加入！");
         return;
@@ -7418,10 +7454,11 @@ window.STORAGE = (function () {
         render();
       };
       document.getElementById("btnSyncNow").onclick = async () => {
-        showToast("正在連線 Google Sheets 同步…");
+        showToast("正在連線 Google Sheets 雙向同步…");
+        await window.STORAGE.pushLocalTeachersToCloud();
         const res = await window.STORAGE.syncFromCloud();
         if (res.ok) {
-          showToast(`同步成功！學生 ${res.counts.students} 人、紀錄 ${res.counts.records} 筆`);
+          showToast(`同步成功！學生 ${res.counts.students} 人、老師 ${res.counts.teachers} 人、紀錄 ${res.counts.records} 筆`);
           render();
         } else {
           showToast("同步失敗：" + res.reason);
