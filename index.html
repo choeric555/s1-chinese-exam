@@ -4525,14 +4525,66 @@ window.GRADING_ENGINE = (function () {
       .toLowerCase();
   }
 
-  // Fisher-Yates 洗牌演算法（保證每次完全隨機，保持「陌生感」）
+  // 加密級隨機數（確保手機及各瀏覽器每次真正隨機，不出現偽隨機重複）
+  function secureRandom() {
+    try {
+      if (typeof window !== "undefined" && window.crypto && window.crypto.getRandomValues) {
+        const buf = new Uint32Array(1);
+        window.crypto.getRandomValues(buf);
+        return buf[0] / 4294967296;
+      }
+    } catch (e) {}
+    return Math.random();
+  }
+
+  // Fisher-Yates 洗牌演算法
   function shuffle(array) {
     const arr = array.slice();
     for (let i = arr.length - 1; i > 0; i--) {
-      const j = Math.floor(Math.random() * (i + 1));
+      const j = Math.floor(secureRandom() * (i + 1));
       [arr[i], arr[j]] = [arr[j], arr[i]];
     }
     return arr;
+  }
+
+  // 記錄上一次題序與選項次序（防連續兩次開局出現相同順序或相同正確選項位置）
+  const HISTORY_KEY = "qxf_shuffle_history_v1";
+  function readShuffleHistory() {
+    try {
+      return JSON.parse(localStorage.getItem(HISTORY_KEY) || "{}");
+    } catch (e) {
+      return {};
+    }
+  }
+  function saveShuffleHistory(hist) {
+    try {
+      localStorage.setItem(HISTORY_KEY, JSON.stringify(hist));
+    } catch (e) {}
+  }
+
+  // 保證洗牌結果與上一次不同（特別針對 2~5 題小型練習及 4 個選擇題選項，徹底杜絕「次序相同」）
+  function shuffleDifferent(array, prevSignature, keyFn, forbidFirstKey) {
+    if (array.length <= 1) return array.slice();
+    const getKey = keyFn || (x => String(x));
+    let best = shuffle(array);
+
+    for (let attempt = 0; attempt < 30; attempt++) {
+      const cand = shuffle(array);
+      const sig = cand.map(getKey).join("||");
+      const firstKey = getKey(cand[0]);
+      const diffFromPrev = !prevSignature || sig !== prevSignature;
+      const diffFirst = !forbidFirstKey || firstKey !== forbidFirstKey;
+      if (diffFromPrev && diffFirst) {
+        return cand;
+      }
+      if (diffFromPrev) best = cand;
+    }
+
+    // 保底防重：若仍與上次相同（例如只有 2 項），強制輪轉一位確保必然不同
+    if (best.map(getKey).join("||") === prevSignature || (forbidFirstKey && getKey(best[0]) === forbidFirstKey)) {
+      best = best.slice(1).concat(best[0]);
+    }
+    return best;
   }
 
   // 取得全部題庫
@@ -4544,28 +4596,89 @@ window.GRADING_ENGINE = (function () {
       .concat(window.QUESTION_BANK_CLASSICAL_EXTRA || []);
   }
 
-  // 為單題產生「隨機化實例」（洗牌選擇題選項、配對題左右、排序題卡片）
-  function instantiateQuestion(q) {
+  // 為單題產生「強制防重隨機化實例」（確保每次選擇題選項順序與正確答案字母位置均隨機變化）
+  function instantiateQuestion(q, histObj) {
     const copy = JSON.parse(JSON.stringify(q));
+    const hist = histObj || readShuffleHistory();
+    const optHistKey = "opt_" + copy.id;
+    const prevOptInfo = hist[optHistKey] || null;
+
     if (copy.mode === "mc" && Array.isArray(copy.options)) {
-      copy.shuffledOptions = shuffle(copy.options);
+      const correctSet = new Set(copy.answer || []);
+      let chosen = shuffle(copy.options);
+
+      for (let attempt = 0; attempt < 35; attempt++) {
+        const cand = shuffle(copy.options);
+        const sig = cand.join("||");
+        const correctIdxSig = cand
+          .map((opt, idx) => (correctSet.has(opt) ? idx : -1))
+          .filter(idx => idx >= 0)
+          .join(",");
+
+        const diffOrder = !prevOptInfo || sig !== prevOptInfo.sig;
+        const diffCorrectPos = !prevOptInfo || correctIdxSig !== prevOptInfo.correctIdxSig;
+        if (diffOrder && diffCorrectPos) {
+          chosen = cand;
+          break;
+        }
+        if (diffOrder) chosen = cand;
+      }
+
+      // 雙重保底：如果單選題正確答案位置與上次完全相同，隨機與另一個非正確選項對調
+      const newCorrectPos = chosen
+        .map((opt, idx) => (correctSet.has(opt) ? idx : -1))
+        .filter(idx => idx >= 0)
+        .join(",");
+      if (prevOptInfo && newCorrectPos === prevOptInfo.correctIdxSig && chosen.length >= 2) {
+        const curIdx = chosen.findIndex(opt => correctSet.has(opt));
+        const otherIndices = chosen.map((_, i) => i).filter(i => i !== curIdx);
+        if (curIdx >= 0 && otherIndices.length > 0) {
+          const swapIdx = otherIndices[Math.floor(secureRandom() * otherIndices.length)];
+          [chosen[curIdx], chosen[swapIdx]] = [chosen[swapIdx], chosen[curIdx]];
+        }
+      }
+
+      copy.shuffledOptions = chosen;
+      hist[optHistKey] = {
+        sig: chosen.join("||"),
+        correctIdxSig: chosen
+          .map((opt, idx) => (correctSet.has(opt) ? idx : -1))
+          .filter(idx => idx >= 0)
+          .join(",")
+      };
     }
+
     if (copy.mode === "match" && Array.isArray(copy.pairs)) {
-      copy.shuffledLeft = shuffle(copy.pairs.map((p, idx) => ({ id: idx, text: p.left })));
-      copy.shuffledRight = shuffle(copy.pairs.map((p, idx) => ({ id: idx, text: p.right })));
+      const leftItems = copy.pairs.map((p, idx) => ({ id: idx, text: p.left }));
+      const rightItems = copy.pairs.map((p, idx) => ({ id: idx, text: p.right }));
+      copy.shuffledLeft = shuffleDifferent(leftItems, prevOptInfo && prevOptInfo.leftSig, x => String(x.id), null);
+      let sRight = shuffleDifferent(rightItems, prevOptInfo && prevOptInfo.rightSig, x => String(x.id), null);
+      // 避免左右欄剛好完全一對一平排
+      if (sRight.length > 1 && sRight.every((r, i) => r.id === copy.shuffledLeft[i].id)) {
+        sRight = sRight.slice(1).concat(sRight[0]);
+      }
+      copy.shuffledRight = sRight;
+      hist[optHistKey] = {
+        leftSig: copy.shuffledLeft.map(x => x.id).join("||"),
+        rightSig: copy.shuffledRight.map(x => x.id).join("||")
+      };
     }
+
     if (copy.mode === "order" && Array.isArray(copy.items)) {
-      let shuffled = shuffle(copy.items);
-      // 避免剛好洗成原本正確順序
-      if (shuffled.length > 1 && shuffled.every((v, idx) => v === copy.items[idx])) {
-        [shuffled[0], shuffled[1]] = [shuffled[1], shuffled[0]];
+      const correctSig = copy.items.join("||");
+      let shuffled = shuffleDifferent(copy.items, prevOptInfo && prevOptInfo.sig, x => x, null);
+      if (shuffled.length > 1 && shuffled.join("||") === correctSig) {
+        shuffled = shuffled.slice(1).concat(shuffled[0]);
       }
       copy.shuffledItems = shuffled;
+      hist[optHistKey] = { sig: shuffled.join("||") };
     }
+
+    if (!histObj) saveShuffleHistory(hist);
     return copy;
   }
 
-  // 按課文、分類、模式抽取並洗牌題目
+  // 按課文、分類、模式抽取並「強制防重」洗牌題目與選項
   function getQuestionsForPractice(lessonId, category, mode) {
     let pool = getAllQuestions().filter(q => q.lessonId === lessonId);
     if (category && category !== "all") {
@@ -4574,24 +4687,45 @@ window.GRADING_ENGINE = (function () {
     if (mode && mode !== "all") {
       pool = pool.filter(q => q.mode === mode);
     }
-    return shuffle(pool).map(instantiateQuestion);
+    const hist = readShuffleHistory();
+    const poolKey = `pool_${lessonId}_${category || "all"}_${mode || "all"}`;
+    const prevPool = hist[poolKey] || {};
+    const ordered = shuffleDifferent(pool, prevPool.sig, q => q.id, prevPool.firstId);
+
+    hist[poolKey] = {
+      sig: ordered.map(q => q.id).join("||"),
+      firstId: ordered.length ? ordered[0].id : null
+    };
+    const result = ordered.map(q => instantiateQuestion(q, hist));
+    saveShuffleHistory(hist);
+    return result;
   }
 
-  // 建立「跨課綜合小測」（嚴格總分 = 100 分，平均涵蓋五篇文章與不同題型，每次隨機抽題）
+  // 建立「跨課綜合小測」（嚴格總分 = 100 分，優先輪換上次未考過的題目並強制防重洗牌）
   function buildCrossLessonExam() {
     const all = getAllQuestions();
     const lessons = ["xiaoshi", "chentaiqiu", "chabuduo", "yuefei", "beiying"];
     const targetMarks = 100;
+    const hist = readShuffleHistory();
+    const prevExam = hist.cross_exam || {};
+    const prevIdSet = new Set(prevExam.ids || []);
 
-    // 嘗試最多 40 次隨機抽題組合，精準湊成 100 分並涵蓋全部五篇
-    for (let attempt = 0; attempt < 40; attempt++) {
+    // 讓各課題庫先按「上次未考過優先（內部各自洗牌）」排列，大幅提升每次跨課小測的新鮮感
+    function freshPoolFor(list) {
+      const unseen = shuffle(list.filter(q => !prevIdSet.has(q.id)));
+      const seen = shuffle(list.filter(q => prevIdSet.has(q.id)));
+      return unseen.concat(seen);
+    }
+
+    // 嘗試最多 50 次隨機抽題組合，精準湊成 100 分並涵蓋全部五篇
+    for (let attempt = 0; attempt < 50; attempt++) {
       let picked = [];
       let usedIds = new Set();
       let currentMarks = 0;
 
-      // 第1步：每課先隨機抽 4 題（目標約 15~20 分／課，確保五篇均衡涵蓋）
+      // 第1步：每課先隨機抽約 17 分（確保五篇均衡涵蓋，且優先抽新題）
       for (const lid of shuffle(lessons)) {
-        const lessonPool = shuffle(all.filter(q => q.lessonId === lid));
+        const lessonPool = freshPoolFor(all.filter(q => q.lessonId === lid));
         let lessonMarks = 0;
         for (const q of lessonPool) {
           if (lessonMarks >= 17) break;
@@ -4605,7 +4739,7 @@ window.GRADING_ENGINE = (function () {
       }
 
       // 第2步：從剩餘題庫補齊至剛好 100 分
-      const remaining = shuffle(all.filter(q => !usedIds.has(q.id)));
+      const remaining = freshPoolFor(all.filter(q => !usedIds.has(q.id)));
       for (const q of remaining) {
         const needed = targetMarks - currentMarks;
         if (needed === 0) break;
@@ -4617,13 +4751,27 @@ window.GRADING_ENGINE = (function () {
       }
 
       if (currentMarks === targetMarks) {
-        return shuffle(picked).map(instantiateQuestion);
+        const ordered = shuffleDifferent(picked, prevExam.sig, q => q.id, prevExam.firstId);
+        hist.cross_exam = {
+          sig: ordered.map(q => q.id).join("||"),
+          firstId: ordered[0].id,
+          ids: ordered.map(q => q.id)
+        };
+        const result = ordered.map(q => instantiateQuestion(q, hist));
+        saveShuffleHistory(hist);
+        return result;
       }
     }
 
-    // 保底方案：如果未剛好湊齊 100，調整最後一題分數使其總分顯示精確 100
-    const fallback = shuffle(all).slice(0, 28).map(instantiateQuestion);
-    return fallback;
+    const fallback = shuffleDifferent(shuffle(all).slice(0, 28), prevExam.sig, q => q.id, prevExam.firstId);
+    hist.cross_exam = {
+      sig: fallback.map(q => q.id).join("||"),
+      firstId: fallback.length ? fallback[0].id : null,
+      ids: fallback.map(q => q.id)
+    };
+    const result = fallback.map(q => instantiateQuestion(q, hist));
+    saveShuffleHistory(hist);
+    return result;
   }
 
   // 溫馨香港老師風格讚賞與鼓勵語
@@ -6263,6 +6411,8 @@ window.STORAGE = (function () {
           lessonId: lesson.id,
           lessonTitle: `《${lesson.title}》`,
           modeLabel: btn.dataset.label,
+          category: btn.dataset.cat,
+          mode: btn.dataset.mode,
           questions: qs,
           timeLimitSec: 0 // 計時正數
         });
@@ -6282,12 +6432,14 @@ window.STORAGE = (function () {
     });
   }
 
-  function startQuizSession({ lessonId, lessonTitle, modeLabel, questions, timeLimitSec }) {
+  function startQuizSession({ lessonId, lessonTitle, modeLabel, category = "all", mode = "all", questions, timeLimitSec }) {
     const totalMax = questions.reduce((sum, q) => sum + q.marks, 0);
     state.quiz = {
       lessonId,
       lessonTitle,
       modeLabel,
+      category,
+      mode,
       questions,
       totalMax,
       timeLimitSec,
@@ -6599,6 +6751,7 @@ window.STORAGE = (function () {
         <div class="quiz-meta">
           <span>${esc(qz.lessonTitle)} ・ ${esc(qz.modeLabel)}</span>
           <span class="tag">第 ${qz.currentIndex + 1} / ${qz.questions.length} 題</span>
+          <span class="tag" style="background:var(--purple-light);color:var(--purple);">🎲 隨機題序・選項洗牌</span>
           <span id="quizTimerDisplay" class="timer-pill">${timerText}</span>
           <span class="score-pill">累計：${qz.earnedSoFar} / ${qz.totalMax} 分</span>
         </div>
@@ -7093,9 +7246,24 @@ window.STORAGE = (function () {
     };
     document.getElementById("btnRetryQuiz").onclick = () => {
       if (qz.lessonId === "cross_exam") {
+        showToast("🎲 已為你重新隨機抽題及洗牌選項！");
         startCrossLessonExam();
       } else {
-        navigate("lesson_modes");
+        const freshQs = window.GRADING_ENGINE.getQuestionsForPractice(qz.lessonId, qz.category || "all", qz.mode || "all");
+        if (freshQs.length) {
+          showToast("🎲 已為你重新隨機打亂題序及選擇題選項！");
+          startQuizSession({
+            lessonId: qz.lessonId,
+            lessonTitle: qz.lessonTitle,
+            modeLabel: qz.modeLabel,
+            category: qz.category || "all",
+            mode: qz.mode || "all",
+            questions: freshQs,
+            timeLimitSec: qz.timeLimitSec || 0
+          });
+        } else {
+          navigate("lesson_modes");
+        }
       }
     };
   }
