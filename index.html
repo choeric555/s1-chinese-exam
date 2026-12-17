@@ -7841,9 +7841,38 @@ window.STORAGE = (function () {
     return getTeachers().find(t => t.email.toLowerCase() === cleanEmail) || null;
   }
 
-  // ---- 練習及測驗紀錄管理（包含學生及訪客） ----
+  // ---- 練習及測驗紀錄管理（包含學生及訪客；RAM 保留完整明細，localStorage 精簡防 iPhone Safari 5MB 爆滿） ----
+  let _memRecords = null;
+
+  function compactRecord(r, keepDetails) {
+    if (keepDetails) return r;
+    const { details, ...rest } = r;
+    return rest;
+  }
+
+  function persistRecords(list) {
+    _memRecords = Array.isArray(list) ? list : [];
+    // 優先保留最新 40 筆作答明細，其餘僅快取成績與基本欄位（可節省 >90% 容量，避免 iPhone Safari QuotaExceededError）
+    try {
+      const compact40 = _memRecords.map((r, idx) => compactRecord(r, idx < 40));
+      localStorage.setItem(KEYS.RECORDS, JSON.stringify(compact40));
+      return;
+    } catch (e1) {
+      // 後備：若裝置空間極度緊張，全部僅快取無明細版本（排行榜與統計仍 100% 準確）
+      try {
+        const compactAll = _memRecords.map(r => compactRecord(r, false));
+        localStorage.setItem(KEYS.RECORDS, JSON.stringify(compactAll));
+      } catch (e2) {
+        console.warn("Records localStorage cache skipped (RAM still holds full cloud data):", e2);
+      }
+    }
+  }
+
   function getRecords() {
-    return safeRead(KEYS.RECORDS, []);
+    if (_memRecords === null) {
+      _memRecords = safeRead(KEYS.RECORDS, []);
+    }
+    return _memRecords;
   }
 
   function addRecord(record) {
@@ -7855,13 +7884,13 @@ window.STORAGE = (function () {
       ...record
     };
     list.unshift(entry);
-    safeWrite(KEYS.RECORDS, list);
+    persistRecords(list);
     pushToCloud("addRecord", entry);
     return entry;
   }
 
   function clearAllRecords() {
-    safeWrite(KEYS.RECORDS, []);
+    persistRecords([]);
   }
 
   // ---- 榮譽排行榜（龍虎榜）運算：僅計算本校已登記學生 ----
@@ -8180,7 +8209,7 @@ window.STORAGE = (function () {
           }
         });
         const allRecs = Array.from(byId.values()).sort((a, b) => String(b.isoTime || "").localeCompare(String(a.isoTime || "")));
-        safeWrite(KEYS.RECORDS, allRecs);
+        persistRecords(allRecs);
       }
       return { ok: true, counts: { students: getStudents().length, teachers: getTeachers().length, records: getRecords().length } };
     } catch (e) {
