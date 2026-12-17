@@ -9753,8 +9753,9 @@ window.HONORS_ENGINE = (function () {
         </div>
       `;
     } else if (state.hubTab === "honors" && honorsData) {
+      const isGuestPreview = state.user.role === "guest";
       const savedNick = window.STORAGE.getCertNickname ? window.STORAGE.getCertNickname(myKey) : "";
-      const defaultDisplay = savedNick || (state.user.role === "student" ? `${state.user.className} ${state.user.name}` : state.user.name);
+      const defaultDisplay = savedNick || (state.user.role === "student" ? `${state.user.className} ${state.user.name}` : "1S 示範同學");
       const badgeCats = ["實力成就", "毅力態度", "趣味彩蛋"];
 
       tabBody = `
@@ -9767,6 +9768,12 @@ window.HONORS_ENGINE = (function () {
             ${window.TEACHER_SEAL_DATA_URL ? `<img src="${window.TEACHER_SEAL_DATA_URL}" alt="老師印記" class="cert-seal-thumb" title="老師專屬印記：欣賞你 WELL DONE" />` : ""}
           </div>
 
+          ${isGuestPreview ? `
+            <div class="hint-panel" style="margin-bottom:14px;">
+              👁️ <strong>訪客／老師試看預覽模式：</strong>所有 5 款 9:16 榮譽狀及 12 枚成就徽章均已開放直接預覽與試下載！本校學生登入後，系統會按實際積分與練習紀錄逐一解鎖。
+            </div>
+          ` : ""}
+
           <div class="honors-privacy-bar">
             <div style="font-size:13.5px;color:#334155;">
               <strong>🔒 IG 分享名稱設定（保障私隱）：</strong>可自由輸入暱稱、英文名或「班別＋姓氏」，下載圖片時將顯示此名稱。
@@ -9777,46 +9784,50 @@ window.HONORS_ENGINE = (function () {
             </div>
           </div>
 
-          <h4 style="margin:4px 0 10px;font-size:17px;color:var(--primary-dark);">📜 分級榮譽狀（已解鎖 ${honorsData.unlockedCertificates.length} / ${honorsData.certificates.length} 張｜附老師印記・適合 IG Story 9:16）</h4>
+          <h4 style="margin:4px 0 10px;font-size:17px;color:var(--primary-dark);">📜 分級榮譽狀（${isGuestPreview ? `全 ${honorsData.certificates.length} 款開放試看預覽` : `已解鎖 ${honorsData.unlockedCertificates.length} / ${honorsData.certificates.length} 張`}｜附老師印記・適合 IG Story 9:16）</h4>
           <div class="cert-grid">
-            ${honorsData.certificates.map(c => `
-              <div class="cert-card ${c.unlocked ? "unlocked" : "locked"}">
-                <div>
-                  <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:6px;">
-                    <span class="tag" style="background:${c.unlocked ? "#fef3c7" : "#e5e7eb"};color:${c.unlocked ? "#92400e" : "#4b5563"};">${esc(c.tier)}</span>
-                    <span style="font-size:26px;">${c.icon}</span>
+            ${honorsData.certificates.map(c => {
+              const canOpen = c.unlocked || isGuestPreview;
+              return `
+                <div class="cert-card ${canOpen ? "unlocked" : "locked"}">
+                  <div>
+                    <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:6px;">
+                      <span class="tag" style="background:${canOpen ? "#fef3c7" : "#e5e7eb"};color:${canOpen ? "#92400e" : "#4b5563"};">${esc(c.tier)}</span>
+                      <span style="font-size:26px;">${c.icon}</span>
+                    </div>
+                    <div style="font-size:17px;font-weight:900;color:var(--primary-dark);margin-bottom:4px;">${esc(c.title)}</div>
+                    <div style="font-size:12.5px;color:var(--ink-muted);line-height:1.5;">達標條件：${esc(c.requirement)}</div>
                   </div>
-                  <div style="font-size:17px;font-weight:900;color:var(--primary-dark);margin-bottom:4px;">${esc(c.title)}</div>
-                  <div style="font-size:12.5px;color:var(--ink-muted);line-height:1.5;">達標條件：${esc(c.requirement)}</div>
+                  <div>
+                    ${canOpen
+                      ? `<button class="btn btn-sm btn-cinnabar btn-open-cert" data-cid="${c.id}" style="width:100%;">${isGuestPreview ? "👁️ 預覽／下載 IG 榮譽狀樣本" : "📥 預覽及下載 IG 榮譽狀"}</button>`
+                      : `<button class="btn btn-sm btn-soft" disabled style="width:100%;">🔒 尚未解鎖（繼續加油！）</button>`
+                    }
+                  </div>
                 </div>
-                <div>
-                  ${c.unlocked
-                    ? `<button class="btn btn-sm btn-cinnabar btn-open-cert" data-cid="${c.id}" style="width:100%;">📥 預覽及下載 IG 榮譽狀</button>`
-                    : `<button class="btn btn-sm btn-soft" disabled style="width:100%;">🔒 尚未解鎖（繼續加油！）</button>`
-                  }
-                </div>
-              </div>
-            `).join("")}
+              `;
+            }).join("")}
           </div>
 
-          <h4 style="margin:12px 0 10px;font-size:17px;color:var(--primary-dark);">🏅 專屬成就徽章（已解鎖 ${honorsData.unlockedBadges.length} / ${honorsData.badges.length} 枚｜可佩戴於排行榜及下載分享 IG）</h4>
+          <h4 style="margin:12px 0 10px;font-size:17px;color:var(--primary-dark);">🏅 專屬成就徽章（${isGuestPreview ? `全 ${honorsData.badges.length} 枚開放試看預覽` : `已解鎖 ${honorsData.unlockedBadges.length} / ${honorsData.badges.length} 枚`}｜可佩戴於排行榜及下載分享 IG）</h4>
           ${badgeCats.map(cat => `
             <div style="margin-bottom:16px;">
               <div style="font-size:14px;font-weight:800;color:var(--ink-muted);margin-bottom:8px;">── ${cat}類 ──</div>
               <div class="badge-grid">
                 ${honorsData.badges.filter(b => b.category === cat).map(b => {
-                  const isEquipped = myEquippedId === b.id;
+                  const isEquipped = !isGuestPreview && myEquippedId === b.id;
+                  const canOpen = b.unlocked || isGuestPreview;
                   return `
-                    <div class="badge-card ${b.unlocked ? "unlocked" : "locked"} ${isEquipped ? "equipped" : ""}">
+                    <div class="badge-card ${canOpen ? "unlocked" : "locked"} ${isEquipped ? "equipped" : ""}">
                       <div>
-                        <div class="badge-icon-circle" style="background:${b.unlocked ? b.color : "#9ca3af"};">${b.icon}</div>
+                        <div class="badge-icon-circle" style="background:${canOpen ? b.color : "#9ca3af"};">${b.icon}</div>
                         <div style="font-size:15.5px;font-weight:800;color:var(--primary-dark);margin-bottom:4px;">${esc(b.name)}</div>
                         <div style="font-size:12px;color:var(--ink-muted);line-height:1.45;">${esc(b.desc)}</div>
                       </div>
                       <div style="display:flex;flex-direction:column;gap:5px;margin-top:6px;">
-                        ${b.unlocked ? `
-                          <button class="btn btn-sm ${isEquipped ? "btn-cinnabar" : "btn-outline"} btn-equip-badge" data-bid="${b.id}">${isEquipped ? "✨ 已佩戴於榜單（取消）" : "🏷️ 佩戴於排行榜"}</button>
-                          <button class="btn btn-sm btn-soft btn-open-badge" data-bid="${b.id}">📥 下載 IG 徽章卡</button>
+                        ${canOpen ? `
+                          ${!isGuestPreview ? `<button class="btn btn-sm ${isEquipped ? "btn-cinnabar" : "btn-outline"} btn-equip-badge" data-bid="${b.id}">${isEquipped ? "✨ 已佩戴於榜單（取消）" : "🏷️ 佩戴於排行榜"}</button>` : ""}
+                          <button class="btn btn-sm btn-soft btn-open-badge" data-bid="${b.id}">${isGuestPreview ? "👁️ 預覽 IG 徽章卡樣本" : "📥 下載 IG 徽章卡"}</button>
                         ` : `<span style="font-size:12px;color:#6b7280;">🔒 待解鎖</span>`}
                       </div>
                     </div>
@@ -9887,7 +9898,7 @@ window.HONORS_ENGINE = (function () {
       <div class="tabs">
         <button class="tab-btn ${state.hubTab === "lessons" ? "active" : ""}" data-tab="lessons">📖 篇章溫習與挑戰</button>
         <button class="tab-btn ${state.hubTab === "leaderboard" ? "active" : ""}" data-tab="leaderboard">🏆 多元榮譽榜</button>
-        ${!isGuest ? `<button class="tab-btn ${state.hubTab === "honors" ? "active" : ""}" data-tab="honors">🎖️ 徽章與榮譽狀</button>` : ""}
+        <button class="tab-btn ${state.hubTab === "honors" ? "active" : ""}" data-tab="honors">🎖️ 徽章與榮譽狀</button>
         ${!isGuest ? `<button class="tab-btn ${state.hubTab === "history" ? "active" : ""}" data-tab="history">📊 我的成績紀錄</button>` : ""}
       </div>
 
@@ -10005,12 +10016,15 @@ window.HONORS_ENGINE = (function () {
         });
         const cv = document.getElementById("modalCertCanvas");
         if (cv) {
+          const previewMetrics = isGuest
+            ? { xp: 1580, bestPct: 95, bestBlitzScore: 115 }
+            : honorsData.metrics;
           await window.HONORS_ENGINE.renderCertificateCanvas(cv, {
             cert,
             displayName,
-            classLabel,
-            metrics: honorsData.metrics,
-            unlockedBadgeCount: honorsData.unlockedBadges.length,
+            classLabel: isGuest ? "26-27 1S 班（試看樣本）" : classLabel,
+            metrics: previewMetrics,
+            unlockedBadgeCount: isGuest ? 8 : honorsData.unlockedBadges.length,
             dateStr: new Date().toISOString().slice(0, 10)
           });
         }
@@ -10055,8 +10069,8 @@ window.HONORS_ENGINE = (function () {
           await window.HONORS_ENGINE.renderBadgeCardCanvas(cv, {
             badge,
             displayName,
-            classLabel,
-            unlockedCount: honorsData.unlockedBadges.length
+            classLabel: isGuest ? "26-27 1S 班（試看樣本）" : classLabel,
+            unlockedCount: isGuest ? 8 : honorsData.unlockedBadges.length
           });
         }
       };
