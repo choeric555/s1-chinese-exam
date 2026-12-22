@@ -17,7 +17,12 @@
     quiz: null,
 
     // Teacher dashboard state
-    teacherTab: "records", // records | students | teachers | settings
+    teacherTab: "records", // records | leaderboard | honors | students | teachers | settings
+    teacherLbScope: "all", // all | blitz60 | lesson | class | growth | exam
+    teacherLbLessonId: "chabuduo",
+    teacherLbClass: "all",
+    teacherHonorsClass: "all",
+    teacherHonorsQuery: "",
     filters: { role: "all", year: "all", className: "all", lessonId: "all", query: "" }
   };
 
@@ -2501,6 +2506,123 @@
 
     let tabContent = "";
 
+    // ---- 老師／超級管理員實名數據引擎（由後端授權載入之完整學生名單與紀錄即時運算） ----
+    function buildTeacherFullStats() {
+      const stuMap = {};
+      const classTotals = {};
+      students.forEach(s => {
+        const k = `${s.year}_${String(s.className || "").toUpperCase()}_${String(s.classNo || "").replace(/^0+/, "") || "0"}`;
+        stuMap[k] = {
+          key: k,
+          year: s.year,
+          className: String(s.className || "").toUpperCase(),
+          classNo: String(s.classNo || "").replace(/^0+/, "") || "0",
+          name: s.name,
+          nickname: s.nickname || "",
+          email: s.email || "",
+          records: [],
+          xp: 0,
+          totalEarned: 0,
+          totalMax: 0,
+          attempts: 0,
+          bestExamScore: 0,
+          bestBlitzScore: 0,
+          bestBlitzPct: 0,
+          blitzAttempts: 0,
+          lessonBest: {},
+          days: new Set(),
+          lessonSet: new Set(),
+          pcts: []
+        };
+        const cn = stuMap[k].className;
+        if (cn && cn !== "自訂") classTotals[cn] = (classTotals[cn] || 0) + 1;
+      });
+
+      const chrono = allRecords.filter(r => r.role === "student").slice().sort((a, b) => String(a.isoTime || "").localeCompare(String(b.isoTime || "")));
+      const dailyBlitzCount = {};
+
+      chrono.forEach(r => {
+        const cn = String(r.className || "").toUpperCase();
+        const cno = String(r.classNo || "").replace(/^0+/, "") || "0";
+        const k = `${r.year}_${cn}_${cno}`;
+        if (!stuMap[k]) {
+          stuMap[k] = {
+            key: k, year: r.year || "-", className: cn || "-", classNo: cno,
+            name: r.name || "-", nickname: "", email: r.email || "",
+            records: [], xp: 0, totalEarned: 0, totalMax: 0, attempts: 0,
+            bestExamScore: 0, bestBlitzScore: 0, bestBlitzPct: 0, blitzAttempts: 0,
+            lessonBest: {}, days: new Set(), lessonSet: new Set(), pcts: []
+          };
+        }
+        const st = stuMap[k];
+        st.records.push(r);
+        st.attempts += 1;
+        const dayKey = String(r.isoTime || "").slice(0, 10) || String(r.timestamp || "").slice(0, 10);
+        if (dayKey) st.days.add(dayKey);
+        if (r.lessonId) st.lessonSet.add(r.lessonId);
+        st.pcts.push(Number(r.percentage || 0));
+
+        let isBlitzValid = true;
+        let countForXp = true;
+        if (r.lessonId === "blitz60") {
+          const answeredCount = r.maxScore > 0 ? Math.round(r.maxScore / 10) : 0;
+          const correctEst = Math.round((Number(r.percentage || 0) / 100) * answeredCount);
+          isBlitzValid = Number(r.percentage || 0) >= 70 && (correctEst >= 3 || Number(r.score || 0) >= 30);
+          if (!isBlitzValid) {
+            countForXp = false;
+          } else {
+            const dbk = `${k}|${dayKey}`;
+            dailyBlitzCount[dbk] = (dailyBlitzCount[dbk] || 0) + 1;
+            if (dailyBlitzCount[dbk] > 3) countForXp = false;
+          }
+        }
+
+        if (countForXp) {
+          st.totalEarned += Number(r.score || 0);
+          st.totalMax += Number(r.maxScore || 0);
+          const pctRatio = r.maxScore > 0 ? (Number(r.score || 0) / Number(r.maxScore || 1)) : 0;
+          const speedBonus = r.durationSec && r.durationSec < 900 && pctRatio >= 0.7 ? 20 : 0;
+          st.xp += Math.round(Number(r.score || 0) * 10 + (pctRatio >= 0.9 ? 30 : pctRatio >= 0.75 ? 15 : 0) + speedBonus);
+        }
+        if (r.lessonId === "cross_exam" && Number(r.score || 0) > st.bestExamScore) {
+          st.bestExamScore = Number(r.score || 0);
+        }
+        if (r.lessonId === "blitz60" && isBlitzValid) {
+          st.blitzAttempts += 1;
+          if (Number(r.score || 0) > st.bestBlitzScore || (Number(r.score || 0) === st.bestBlitzScore && Number(r.percentage || 0) > st.bestBlitzPct)) {
+            st.bestBlitzScore = Number(r.score || 0);
+            st.bestBlitzPct = Number(r.percentage || 0);
+          }
+        }
+        if (r.lessonId && r.lessonId !== "cross_exam" && r.lessonId !== "blitz60") {
+          const pct = r.maxScore > 0 ? Math.round((Number(r.score || 0) / Number(r.maxScore || 1)) * 100) : Number(r.percentage || 0);
+          const cur = st.lessonBest[r.lessonId];
+          if (!cur) {
+            st.lessonBest[r.lessonId] = { bestPct: pct, bestScore: Number(r.score || 0), bestMax: Number(r.maxScore || 0), attempts: 1 };
+          } else {
+            cur.attempts += 1;
+            if (pct > cur.bestPct || (pct === cur.bestPct && Number(r.score || 0) > cur.bestScore)) {
+              cur.bestPct = pct;
+              cur.bestScore = Number(r.score || 0);
+              cur.bestMax = Number(r.maxScore || 0);
+            }
+          }
+        }
+      });
+
+      const list = Object.values(stuMap).map(st => {
+        const avgPct = st.totalMax > 0 ? Math.round((st.totalEarned / st.totalMax) * 100) : 0;
+        const activeDays = st.days.size;
+        const firstPct = st.pcts.length ? st.pcts[0] : 0;
+        const bestAfter = st.pcts.length > 1 ? Math.max(...st.pcts.slice(1)) : firstPct;
+        const improvement = Math.max(0, bestAfter - firstPct);
+        const effortScore = activeDays * 30 + st.attempts * 8 + improvement + st.lessonSet.size * 15;
+        const honors = window.HONORS_ENGINE ? window.HONORS_ENGINE.evaluateHonors(st.records, st.xp) : { unlockedBadges: [], unlockedCertificates: [], badges: [], certificates: [], metrics: {} };
+        return { ...st, avgPct, activeDays, improvement, effortScore, honors };
+      });
+      return { list, classTotals };
+    }
+
     if (state.teacherTab === "records") {
       const years = [...new Set(students.map(s => s.year).concat(allRecords.map(r => r.year).filter(Boolean)))];
       const classes = [...new Set(students.map(s => s.className).concat(allRecords.map(r => r.className).filter(Boolean)))];
@@ -2569,6 +2691,238 @@
               </table>
             </div>
           `}
+        </div>
+      `;
+    } else if (state.teacherTab === "leaderboard") {
+      const { list: fullList, classTotals } = buildTeacherFullStats();
+      const classes = [...new Set(students.map(s => String(s.className || "").toUpperCase()).filter(Boolean))].sort();
+      const clsFilter = state.teacherLbClass || "all";
+      const scopedList = clsFilter === "all" ? fullList : fullList.filter(x => x.className === clsFilter);
+      const tScope = state.teacherLbScope || "all";
+      const lbMeta = {
+        all: { title: "👑 總積分殿堂榜（老師實名完整版）", sub: "顯示學生全名、班別、班號、自訂暱稱及累積總積分（已套用 60 秒每日最多 3 場護榜規則）。" },
+        blitz60: { title: "⚡ 60 秒跨課限時挑戰榜（老師實名版）", sub: "僅計符合護榜門檻（≥70% 且答對 ≥3 題）之有效紀錄，顯示實名與單次最高分。" },
+        lesson: { title: "📚 單篇專項榮譽榜（老師實名版）", sub: "按個別篇章單次最佳準確率及最高得分排名，方便老師檢視各篇掌握度。" },
+        class: { title: "🏫 班際榮譽榜（老師實名領軍版）", sub: "比較各班全班平均積分、參與率及班內領軍學生實名。" },
+        growth: { title: "🌱 毅力與進步之星榜（老師實名版）", sub: "按累計打卡日數、練習次數與成績進步幅度排名，表揚勤奮學生。" },
+        exam: { title: "🔥 100 分跨課小測榜（老師實名版）", sub: "顯示 100 分期考實戰模擬考之個人最高得分與實名。" }
+      };
+      const curMeta = lbMeta[tScope] || lbMeta.all;
+
+      let rowsHtml = "";
+      if (tScope === "class") {
+        const cMap = {};
+        Object.keys(classTotals).forEach(cn => {
+          cMap[cn] = { className: cn, totalStudents: classTotals[cn], activeStudents: 0, totalXp: 0, totalAttempts: 0, pctSum: 0, topStudent: null };
+        });
+        fullList.filter(x => x.attempts > 0).forEach(st => {
+          const cn = st.className;
+          if (!cn || cn === "-") return;
+          if (!cMap[cn]) cMap[cn] = { className: cn, totalStudents: 1, activeStudents: 0, totalXp: 0, totalAttempts: 0, pctSum: 0, topStudent: null };
+          const c = cMap[cn];
+          c.activeStudents += 1;
+          c.totalXp += st.xp;
+          c.totalAttempts += st.attempts;
+          c.pctSum += st.avgPct;
+          if (!c.topStudent || st.xp > c.topStudent.xp) c.topStudent = st;
+        });
+        const classRank = Object.values(cMap).map(c => ({
+          ...c,
+          participationPct: c.totalStudents > 0 ? Math.round((c.activeStudents / c.totalStudents) * 100) : 0,
+          avgClassXp: c.totalStudents > 0 ? Math.round(c.totalXp / c.totalStudents) : 0,
+          avgActivePct: c.activeStudents > 0 ? Math.round(c.pctSum / c.activeStudents) : 0
+        })).sort((a, b) => (b.avgClassXp - a.avgClassXp) || (b.totalXp - a.totalXp));
+        const maxAvg = classRank.length ? Math.max(1, classRank[0].avgClassXp) : 1;
+
+        rowsHtml = classRank.map((c, i) => {
+          const medal = i === 0 ? "🥇" : i === 1 ? "🥈" : i === 2 ? "🥉" : `#${i + 1}`;
+          const barW = Math.max(6, Math.round((c.avgClassXp / maxAvg) * 100));
+          return `
+            <div class="class-rank-card">
+              <div class="class-rank-top">
+                <div style="display:flex;align-items:center;gap:10px;">
+                  <span style="font-size:22px;">${medal}</span>
+                  <div>
+                    <strong style="font-size:18px;color:var(--primary-dark);">${esc(c.className)} 班</strong>
+                    <div style="font-size:12.5px;color:var(--ink-muted);">參與人數：${c.activeStudents} / ${c.totalStudents} 人（${c.participationPct}%） ・ 總練習 ${c.totalAttempts} 次</div>
+                  </div>
+                </div>
+                <div style="text-align:right;">
+                  <div style="font-size:20px;font-weight:900;color:var(--cinnabar);">班均 ${c.avgClassXp} 分</div>
+                  <div style="font-size:12px;color:var(--ink-muted);">全班總積分 ${c.totalXp} 分</div>
+                </div>
+              </div>
+              <div class="class-bar-track"><div class="class-bar-fill" style="width:${barW}%;"></div></div>
+              <div style="font-size:12.5px;color:var(--ink-muted);">
+                ${c.topStudent ? `🌟 班內領軍：<strong>${esc(c.topStudent.name)}</strong>（${esc(c.topStudent.className)} ${esc(c.topStudent.classNo)}號${c.topStudent.nickname ? `・暱稱：${esc(c.topStudent.nickname)}` : ""}，${c.topStudent.xp} 分） ・ 參與平均準確率 ${c.avgActivePct}%` : "尚未有同學完成練習"}
+              </div>
+            </div>
+          `;
+        }).join("");
+      } else {
+        let ranked = [];
+        if (tScope === "blitz60") {
+          ranked = scopedList.filter(x => x.blitzAttempts > 0).sort((a, b) => (b.bestBlitzScore - a.bestBlitzScore) || (b.bestBlitzPct - a.bestBlitzPct));
+        } else if (tScope === "lesson") {
+          const lid = state.teacherLbLessonId || "chabuduo";
+          ranked = scopedList.filter(x => x.lessonBest[lid]).sort((a, b) => (b.lessonBest[lid].bestPct - a.lessonBest[lid].bestPct) || (b.lessonBest[lid].bestScore - a.lessonBest[lid].bestScore));
+        } else if (tScope === "growth") {
+          ranked = scopedList.filter(x => x.attempts > 0).sort((a, b) => (b.effortScore - a.effortScore) || (b.activeDays - a.activeDays));
+        } else if (tScope === "exam") {
+          ranked = scopedList.filter(x => x.bestExamScore > 0).sort((a, b) => (b.bestExamScore - a.bestExamScore) || (b.avgPct - a.avgPct));
+        } else {
+          ranked = scopedList.filter(x => x.attempts > 0).sort((a, b) => (b.xp - a.xp) || (b.avgPct - a.avgPct));
+        }
+
+        rowsHtml = ranked.length === 0
+          ? `<p style="text-align:center;color:var(--ink-muted);padding:24px 0;">此篩選條件下暫無上榜紀錄。</p>`
+          : ranked.slice(0, 60).map((row, i) => {
+              const medal = i === 0 ? "🥇" : i === 1 ? "🥈" : i === 2 ? "🥉" : `#${i + 1}`;
+              const lid = state.teacherLbLessonId || "chabuduo";
+              const subText = tScope === "blitz60"
+                ? `${esc(row.year)} ${esc(row.className)} (${esc(row.classNo)}號) ・ 最佳準確率 ${row.bestBlitzPct}% ・ 有效快答 ${row.blitzAttempts} 次`
+                : tScope === "lesson"
+                  ? `${esc(row.year)} ${esc(row.className)} (${esc(row.classNo)}號) ・ 最佳得分 ${row.lessonBest[lid].bestScore}/${row.lessonBest[lid].bestMax} ・ 本篇練習 ${row.lessonBest[lid].attempts} 次`
+                  : tScope === "growth"
+                    ? `${esc(row.year)} ${esc(row.className)} (${esc(row.classNo)}號) ・ 累計打卡 ${row.activeDays} 天 ・ 完成 ${row.attempts} 次 ・ 最大進步 +${row.improvement}%`
+                    : `${esc(row.year)} ${esc(row.className)} (${esc(row.classNo)}號) ・ 完成 ${row.attempts} 次 ・ 平均準確率 ${row.avgPct}% ・ 獎狀 ${row.honors.unlockedCertificates.length} 張 / 徽章 ${row.honors.unlockedBadges.length} 枚`;
+              const rightVal = tScope === "blitz60"
+                ? `<span style="color:#6d28d9;">⚡ ${row.bestBlitzScore} 分</span>`
+                : tScope === "lesson"
+                  ? `<span style="color:var(--jade);">${row.lessonBest[lid].bestPct}%</span>`
+                  : tScope === "growth"
+                    ? `<span style="color:#0f766e;">🔥 ${row.effortScore} 毅力值</span>`
+                    : tScope === "exam"
+                      ? `${row.bestExamScore} / 100 分`
+                      : `${row.xp} 分`;
+              return `
+                <div class="rank-row">
+                  <div class="rank-medal">${medal}</div>
+                  <div class="rank-info">
+                    <div class="rank-name">${esc(row.name)} ${row.nickname ? `<span class="tag" style="font-size:11px;">暱稱：${esc(row.nickname)}</span>` : ""}</div>
+                    <div class="rank-sub">${subText}</div>
+                  </div>
+                  <div class="rank-xp">${rightVal}</div>
+                </div>
+              `;
+            }).join("");
+      }
+
+      tabContent = `
+        <div class="card">
+          <div class="section-header" style="margin-bottom:10px;">
+            <div>
+              <h3 class="page-title" style="font-size:20px;margin-bottom:4px;">${curMeta.title}</h3>
+              <p class="page-subtitle" style="margin:0;">${curMeta.sub}</p>
+            </div>
+            ${tScope !== "class" ? `
+              <select id="tLbClassSelect" class="form-select" style="width:auto;min-width:130px;">
+                <option value="all" ${clsFilter === "all" ? "selected" : ""}>全部班別</option>
+                ${classes.map(c => `<option value="${esc(c)}" ${clsFilter === c ? "selected" : ""}>${esc(c)} 班</option>`).join("")}
+              </select>
+            ` : ""}
+          </div>
+
+          <div class="lb-pills">
+            <button class="btn btn-sm ${tScope === "all" ? "btn-primary" : "btn-soft"} t-lb-scope" data-scope="all">👑 總積分殿堂榜</button>
+            <button class="btn btn-sm ${tScope === "blitz60" ? "btn-cinnabar" : "btn-soft"} t-lb-scope" data-scope="blitz60">⚡ 60秒限時榜</button>
+            <button class="btn btn-sm ${tScope === "lesson" ? "btn-primary" : "btn-soft"} t-lb-scope" data-scope="lesson">📚 單篇專項榜</button>
+            <button class="btn btn-sm ${tScope === "class" ? "btn-primary" : "btn-soft"} t-lb-scope" data-scope="class">🏫 班際榮譽榜</button>
+            <button class="btn btn-sm ${tScope === "growth" ? "btn-primary" : "btn-soft"} t-lb-scope" data-scope="growth">🌱 毅力進步榜</button>
+            <button class="btn btn-sm ${tScope === "exam" ? "btn-cinnabar" : "btn-soft"} t-lb-scope" data-scope="exam">🔥 100分模擬考榜</button>
+          </div>
+
+          ${tScope === "lesson" ? `
+            <div class="lb-sub-pills">
+              ${window.APP_CONFIG.lessons.map(l => `
+                <button class="btn btn-sm ${state.teacherLbLessonId === l.id ? "btn-cinnabar" : "btn-soft"} t-lb-lesson" data-lid="${l.id}">${l.icon} 《${esc(l.title)}》</button>
+              `).join("")}
+            </div>
+          ` : ""}
+
+          <div>${rowsHtml}</div>
+        </div>
+      `;
+    } else if (state.teacherTab === "honors") {
+      const { list: fullList } = buildTeacherFullStats();
+      const classes = [...new Set(students.map(s => String(s.className || "").toUpperCase()).filter(Boolean))].sort();
+      const hCls = state.teacherHonorsClass || "all";
+      const hQ = (state.teacherHonorsQuery || "").trim().toLowerCase();
+      const filteredHonors = fullList
+        .filter(st => {
+          if (hCls !== "all" && st.className !== hCls) return false;
+          if (hQ && !`${st.name} ${st.nickname} ${st.className} ${st.classNo}`.toLowerCase().includes(hQ)) return false;
+          return true;
+        })
+        .sort((a, b) => (b.honors.unlockedCertificates.length - a.honors.unlockedCertificates.length) || (b.honors.unlockedBadges.length - a.honors.unlockedBadges.length) || (b.xp - a.xp));
+
+      const totalCertAwarded = filteredHonors.reduce((s, x) => s + x.honors.unlockedCertificates.length, 0);
+      const totalBadgeAwarded = filteredHonors.reduce((s, x) => s + x.honors.unlockedBadges.length, 0);
+
+      tabContent = `
+        <div class="card">
+          <div class="section-header">
+            <div>
+              <h3 class="page-title" style="font-size:20px;">🎖️ 學生徽章與榮譽狀總覽（老師／超級管理員完整實名版）</h3>
+              <p class="page-subtitle">查閱每位學生的全名、班別、班號、累積積分、已獲榮譽狀（嘉許獎）及成就徽章，亦可直接預覽或代為下載任何學生的 9:16 榮譽狀！</p>
+            </div>
+            <button id="btnExportHonorsCSV" class="btn btn-jade btn-sm">📥 匯出學生獎項與徽章總表 (CSV)</button>
+          </div>
+
+          <div class="filter-bar" style="margin-bottom:12px;">
+            <select id="tHonorsClass" class="form-select">
+              <option value="all">全部班別（共 ${fullList.length} 人）</option>
+              ${classes.map(c => `<option value="${esc(c)}" ${hCls === c ? "selected" : ""}>${esc(c)} 班</option>`).join("")}
+            </select>
+            <input id="tHonorsQuery" type="text" class="form-input" placeholder="搜尋學生全名／暱稱／班號…" value="${esc(state.teacherHonorsQuery || "")}" />
+            <div style="display:flex;align-items:center;gap:8px;font-size:13px;color:var(--ink-muted);">
+              <span>篩選人數：<strong>${filteredHonors.length}</strong> 人</span>
+              <span>｜</span>
+              <span>已頒榮譽狀：<strong>${totalCertAwarded}</strong> 張</span>
+              <span>｜</span>
+              <span>已頒徽章：<strong>${totalBadgeAwarded}</strong> 枚</span>
+            </div>
+          </div>
+
+          <div class="table-wrap" style="max-height:520px;overflow-y:auto;">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>班別（班號）</th>
+                  <th>學生全名／暱稱</th>
+                  <th>總積分</th>
+                  <th>已獲榮譽狀（嘉許獎）</th>
+                  <th>已獲成就徽章</th>
+                  <th>查閱／下載</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${filteredHonors.map(st => {
+                  const certs = st.honors.unlockedCertificates;
+                  const badges = st.honors.unlockedBadges;
+                  return `
+                    <tr>
+                      <td style="white-space:nowrap;"><span class="tag">${esc(st.className)} (${esc(st.classNo)}號)</span></td>
+                      <td><strong>${esc(st.name)}</strong>${st.nickname ? `<br/><span style="font-size:11.5px;color:var(--ink-muted);">暱稱：${esc(st.nickname)}</span>` : ""}</td>
+                      <td><strong style="color:var(--cinnabar);">${st.xp}</strong></td>
+                      <td>
+                        ${certs.length === 0
+                          ? `<span style="color:var(--ink-muted);font-size:12px;">尚未達標</span>`
+                          : certs.map(c => `<span class="tag" style="background:#fef3c7;color:#92400e;margin:2px 3px 2px 0;font-size:11.5px;">${c.icon} ${esc(c.title)}</span>`).join("")}
+                      </td>
+                      <td>
+                        <div style="font-size:12px;font-weight:700;color:var(--primary-dark);margin-bottom:2px;">${badges.length} / ${st.honors.badges.length} 枚</div>
+                        <div style="font-size:13px;line-height:1.4;">${badges.length ? badges.map(b => `<span title="${esc(b.name)}：${esc(b.desc)}">${b.icon}</span>`).join(" ") : `<span style="color:var(--ink-muted);font-size:12px;">—</span>`}</div>
+                      </td>
+                      <td style="white-space:nowrap;">
+                        <button class="btn btn-outline btn-sm t-inspect-honors" data-skey="${esc(st.key)}">👁️ 查閱獎狀／徽章</button>
+                      </td>
+                    </tr>
+                  `;
+                }).join("")}
+              </tbody>
+            </table>
+          </div>
         </div>
       `;
     } else if (state.teacherTab === "students") {
@@ -2707,6 +3061,8 @@
 
       <div class="tabs">
         <button class="tab-btn ${state.teacherTab === "records" ? "active" : ""}" data-ttab="records">📊 成績與紀錄</button>
+        <button class="tab-btn ${state.teacherTab === "leaderboard" ? "active" : ""}" data-ttab="leaderboard">🏆 多元榮譽榜（實名）</button>
+        <button class="tab-btn ${state.teacherTab === "honors" ? "active" : ""}" data-ttab="honors">🎖️ 學生徽章與榮譽狀</button>
         <button class="tab-btn ${state.teacherTab === "students" ? "active" : ""}" data-ttab="students">🎓 學生名單 (${students.length})</button>
         ${isSuper ? `<button class="tab-btn ${state.teacherTab === "teachers" ? "active" : ""}" data-ttab="teachers">👩‍🏫 一般老師名單 (${teachers.length})</button>` : ""}
         ${isSuper ? `<button class="tab-btn ${state.teacherTab === "settings" ? "active" : ""}" data-ttab="settings">⚙️ 雲端與系統設定</button>` : ""}
@@ -2781,6 +3137,127 @@
                 }
               }
             ]
+          });
+        };
+      });
+    }
+
+    // ---- Tab: 老師實名多元榮譽榜事件 ----
+    if (state.teacherTab === "leaderboard") {
+      const clsSel = document.getElementById("tLbClassSelect");
+      if (clsSel) clsSel.onchange = (e) => { state.teacherLbClass = e.target.value; render(); };
+      root.querySelectorAll(".t-lb-scope").forEach(btn => {
+        btn.onclick = () => { state.teacherLbScope = btn.dataset.scope; render(); };
+      });
+      root.querySelectorAll(".t-lb-lesson").forEach(btn => {
+        btn.onclick = () => { state.teacherLbLessonId = btn.dataset.lid; render(); };
+      });
+    }
+
+    // ---- Tab: 老師／超級管理員 學生徽章與榮譽狀總覽事件 ----
+    if (state.teacherTab === "honors") {
+      const { list: fullList } = buildTeacherFullStats();
+      const clsSel = document.getElementById("tHonorsClass");
+      if (clsSel) clsSel.onchange = (e) => { state.teacherHonorsClass = e.target.value; render(); };
+      const qInp = document.getElementById("tHonorsQuery");
+      if (qInp) qInp.oninput = (e) => { state.teacherHonorsQuery = e.target.value; render(); };
+
+      const expBtn = document.getElementById("btnExportHonorsCSV");
+      if (expBtn) {
+        expBtn.onclick = () => {
+          const headers = ["學年", "班別", "班號", "學生全名", "自訂暱稱", "總積分", "練習次數", "平均準確率(%)", "已獲榮譽狀數量", "已獲榮譽狀清單", "已獲徽章數量", "已獲徽章清單"];
+          const escCsv = v => { const s = String(v == null ? "" : v); return /[",\n\r]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s; };
+          const rows = [headers.map(escCsv).join(",")];
+          fullList.sort((a, b) => a.className.localeCompare(b.className) || (Number(a.classNo) - Number(b.classNo))).forEach(st => {
+            rows.push([
+              st.year, st.className, st.classNo, st.name, st.nickname || "",
+              st.xp, st.attempts, st.avgPct,
+              st.honors.unlockedCertificates.length,
+              st.honors.unlockedCertificates.map(c => c.title).join("、"),
+              st.honors.unlockedBadges.length,
+              st.honors.unlockedBadges.map(b => b.name).join("、")
+            ].map(escCsv).join(","));
+          });
+          const blob = new Blob(["\uFEFF" + rows.join("\r\n")], { type: "text/csv;charset=utf-8;" });
+          const a = document.createElement("a");
+          a.href = URL.createObjectURL(blob);
+          a.download = `強攻初一上考_學生獎項與徽章總表_${new Date().toISOString().slice(0, 10)}.csv`;
+          document.body.appendChild(a);
+          a.click();
+          setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 300);
+          showToast("📥 已匯出學生獎項與徽章總表 (CSV)！");
+        };
+      }
+
+      root.querySelectorAll(".t-inspect-honors").forEach(btn => {
+        btn.onclick = () => {
+          const st = fullList.find(x => x.key === btn.dataset.skey);
+          if (!st) return;
+          const certs = st.honors.unlockedCertificates;
+          const badges = st.honors.unlockedBadges;
+          showModal({
+            icon: "🎖️",
+            title: `${st.className} (${st.classNo}號) ${st.name} — 榮譽與獎章詳情`,
+            bodyHtml: `
+              <div style="text-align:left;max-height:420px;overflow-y:auto;">
+                <p style="margin:0 0 10px;font-size:13.5px;color:var(--ink-muted);">
+                  總積分：<strong>${st.xp}</strong> 分 ｜ 完成 <strong>${st.attempts}</strong> 次 ｜ 平均準確率 <strong>${st.avgPct}%</strong>${st.nickname ? ` ｜ 榜單暱稱：<strong>${esc(st.nickname)}</strong>` : ""}
+                </p>
+                <h4 style="margin:0 0 8px;font-size:15px;">📜 已獲榮譽狀（${certs.length} / ${st.honors.certificates.length} 張）</h4>
+                ${certs.length === 0
+                  ? `<p style="font-size:13px;color:var(--ink-muted);">該生暫未解鎖榮譽狀。</p>`
+                  : `<div style="display:flex;flex-wrap:wrap;gap:8px;margin-bottom:14px;">
+                      ${certs.map(c => `<button class="btn btn-sm btn-cinnabar t-dl-stu-cert" data-cid="${c.id}">${c.icon} 預覽／下載「${esc(c.title)}」</button>`).join("")}
+                    </div>`}
+                <h4 style="margin:0 0 8px;font-size:15px;">🏅 已獲成就徽章（${badges.length} / ${st.honors.badges.length} 枚）</h4>
+                ${badges.length === 0
+                  ? `<p style="font-size:13px;color:var(--ink-muted);">該生暫未解鎖徽章。</p>`
+                  : `<div style="display:flex;flex-wrap:wrap;gap:6px;">
+                      ${badges.map(b => `<span class="tag" style="background:#dcfce7;color:#166534;">${b.icon} ${esc(b.name)}</span>`).join("")}
+                    </div>`}
+              </div>
+            `,
+            actions: [{ label: "關閉", className: "btn btn-primary" }]
+          });
+
+          document.querySelectorAll(".t-dl-stu-cert").forEach(cbtn => {
+            cbtn.onclick = async () => {
+              const cert = certs.find(c => c.id === cbtn.dataset.cid);
+              if (!cert) return;
+              showModal({
+                icon: cert.icon,
+                title: `${st.name} — ${cert.title}（9:16 榮譽狀）`,
+                bodyHtml: `<canvas id="modalCertCanvas" class="cert-preview-canvas"></canvas>`,
+                actions: [
+                  { label: "關閉", className: "btn btn-soft" },
+                  {
+                    label: "📥 下載高清 PNG 榮譽狀",
+                    className: "btn btn-cinnabar",
+                    onClick: async () => {
+                      const cv = document.getElementById("modalCertCanvas");
+                      if (!cv) return;
+                      await window.HONORS_ENGINE.downloadOrShareCanvas(
+                        cv,
+                        `強攻初一上考_${st.className}_${st.classNo}_${st.name}_${cert.title}.png`,
+                        `${st.name}｜${cert.title}`
+                      );
+                      showToast("📥 已下載該生榮譽狀！");
+                    }
+                  }
+                ]
+              });
+              const cv = document.getElementById("modalCertCanvas");
+              if (cv) {
+                await window.HONORS_ENGINE.renderCertificateCanvas(cv, {
+                  cert,
+                  displayName: st.name,
+                  classLabel: `${st.year} ${st.className} 班（${st.classNo}號）`,
+                  metrics: st.honors.metrics,
+                  unlockedBadgeCount: badges.length,
+                  dateStr: new Date().toISOString().slice(0, 10)
+                });
+              }
+            };
           });
         };
       });
