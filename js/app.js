@@ -827,12 +827,15 @@
           : list.slice(0, 30).map((row, i) => {
               const medal = i === 0 ? "🥇" : i === 1 ? "🥈" : i === 2 ? "🥉" : `#${i + 1}`;
               const isMe = !isGuest && row.anonId === myKey;
+              const subText = state.lbScope === "exam"
+                ? `${esc(row.className)} 班 ・ 模擬考 ${row.examAttempts || 1} 次${row.bestExamDuration ? ` ・ 最佳用時 ${formatTime(row.bestExamDuration)}` : ""}`
+                : `${esc(row.className)} 班 ・ 有效練習 ${row.attempts} 次 ・ 平均準確率 ${row.avgPct}%`;
               return `
                 <div class="rank-row" style="${isMe ? "background:var(--amber-light);border-radius:10px;" : ""}">
                   <div class="rank-medal">${medal}</div>
                   <div class="rank-info">
                     <div class="rank-name">${esc(row.displayName)} ${isMe ? "<span class='tag'>我</span>" : ""}${renderWornBadge(row.anonId)}</div>
-                    <div class="rank-sub">${esc(row.className)} 班 ・ 完成 ${row.attempts} 次 ・ 平均準確率 ${row.avgPct}%</div>
+                    <div class="rank-sub">${subText}</div>
                   </div>
                   <div class="rank-xp">${state.lbScope === "exam" ? `${row.bestExamScore} / 100 分` : `${row.xp} 分`}</div>
                 </div>
@@ -2620,6 +2623,8 @@
           totalMax: 0,
           attempts: 0,
           bestExamScore: 0,
+          examAttempts: 0,
+          bestExamDuration: 0,
           bestBlitzScore: 0,
           bestBlitzPct: 0,
           blitzAttempts: 0,
@@ -2644,7 +2649,7 @@
             key: k, year: r.year || "-", className: cn || "-", classNo: cno,
             name: r.name || "-", nickname: "", email: r.email || "",
             records: [], xp: 0, totalEarned: 0, totalMax: 0, attempts: 0,
-            bestExamScore: 0, bestBlitzScore: 0, bestBlitzPct: 0, blitzAttempts: 0,
+            bestExamScore: 0, examAttempts: 0, bestExamDuration: 0, bestBlitzScore: 0, bestBlitzPct: 0, blitzAttempts: 0,
             lessonBest: {}, days: new Set(), lessonSet: new Set(), pcts: []
           };
         }
@@ -2691,8 +2696,13 @@
           const baseXp = Number(r.score || 0) * 10 + (pctRatio >= 0.9 ? 30 : pctRatio >= 0.75 ? 15 : 0) + speedBonus;
           st.xp += Math.round(baseXp * weight);
         }
-        if (r.lessonId === "cross_exam" && Number(r.score || 0) > st.bestExamScore) {
-          st.bestExamScore = Number(r.score || 0);
+        if (r.lessonId === "cross_exam") {
+          st.examAttempts += 1;
+          const dur = Number(r.durationSec || 0);
+          if (Number(r.score || 0) > st.bestExamScore || (Number(r.score || 0) === st.bestExamScore && dur > 0 && (st.bestExamDuration === 0 || dur < st.bestExamDuration))) {
+            st.bestExamScore = Number(r.score || 0);
+            st.bestExamDuration = dur;
+          }
         }
         if (r.lessonId === "blitz60" && isBlitzValid) {
           st.blitzAttempts += 1;
@@ -2917,8 +2927,10 @@
                 : tScope === "lesson"
                   ? `${esc(row.year)} ${esc(row.className)} (${esc(row.classNo)}號) ・ 最佳得分 ${row.lessonBest[lid].bestScore}/${row.lessonBest[lid].bestMax} ・ 本篇練習 ${row.lessonBest[lid].attempts} 次`
                   : tScope === "growth"
-                    ? `${esc(row.year)} ${esc(row.className)} (${esc(row.classNo)}號) ・ 累計打卡 ${row.activeDays} 天 ・ 完成 ${row.attempts} 次 ・ 最大進步 +${row.improvement}%`
-                    : `${esc(row.year)} ${esc(row.className)} (${esc(row.classNo)}號) ・ 完成 ${row.attempts} 次 ・ 平均準確率 ${row.avgPct}% ・ 獎狀 ${row.honors.unlockedCertificates.length} 張 / 徽章 ${row.honors.unlockedBadges.length} 枚`;
+                    ? `${esc(row.year)} ${esc(row.className)} (${esc(row.classNo)}號) ・ 累計打卡 ${row.activeDays} 天 ・ 有效練習 ${row.attempts} 次 ・ 最大進步 +${row.improvement}%`
+                    : tScope === "exam"
+                      ? `${esc(row.year)} ${esc(row.className)} (${esc(row.classNo)}號) ・ 模擬考 ${row.examAttempts || 1} 次${row.bestExamDuration ? ` ・ 最佳用時 ${formatTime(row.bestExamDuration)}` : ""} ・ 全科有效練習 ${row.attempts} 次`
+                      : `${esc(row.year)} ${esc(row.className)} (${esc(row.classNo)}號) ・ 有效練習 ${row.attempts} 次 ・ 平均準確率 ${row.avgPct}% ・ 獎狀 ${row.honors.unlockedCertificates.length} 張 / 徽章 ${row.honors.unlockedBadges.length} 枚`;
               const rightVal = tScope === "blitz60"
                 ? `<span style="color:#6d28d9;">⚡ ${row.bestBlitzScore} 分</span>`
                 : tScope === "lesson"
