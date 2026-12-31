@@ -189,19 +189,38 @@ window.HONORS_ENGINE = (function () {
     const lessonHistory = {};
 
     const sorted = (myRecords || []).slice().sort((a, b) => String(a.isoTime || "").localeCompare(String(b.isoTime || "")));
+    const dailyModeCount = {};
+    let effectiveAttempts = 0;
 
     sorted.forEach(r => {
       const pct = Number(r.percentage || 0);
       const score = Number(r.score || 0);
-      if (pct > bestPct) bestPct = pct;
-
       const dayKey = String(r.isoTime || "").slice(0, 10) || String(r.timestamp || "").slice(0, 10);
-      if (dayKey) daysSet.add(dayKey);
+      const normMode = String(r.modeLabel || "").replace(/（逾時交卷）|（三面軍令耗盡）|（護榜無效）|（溫習模式）/g, "").trim();
 
       if (r.lessonId === "blitz60") {
-        blitzAttempts += 1;
-        if (score > bestBlitzScore) bestBlitzScore = score;
-      } else if (r.lessonId === "cross_exam") {
+        const answeredCount = r.maxScore > 0 ? Math.round(r.maxScore / 10) : 0;
+        const correctEst = Math.round((pct / 100) * answeredCount);
+        const isValidBlitz = pct >= 70 && (correctEst >= 3 || score >= 30) && score <= 250;
+        if (isValidBlitz) {
+          blitzAttempts += 1;
+          if (score > bestBlitzScore) bestBlitzScore = score;
+          if (dayKey) daysSet.add(dayKey);
+        }
+        return;
+      }
+
+      // 一般練習及 100 分綜合小測：有效門檻 >= 50%，且同日同篇同模式首 2 次計入有效次數（防刷徽章）
+      if (pct < 50) return;
+      const dmk = `${dayKey}|${r.lessonId}|${normMode}`;
+      dailyModeCount[dmk] = (dailyModeCount[dmk] || 0) + 1;
+      if (pct > bestPct) bestPct = pct;
+      if (dayKey) daysSet.add(dayKey);
+      if (dailyModeCount[dmk] <= 2) {
+        effectiveAttempts += 1;
+      }
+
+      if (r.lessonId === "cross_exam") {
         examAttempts += 1;
       } else if (lessonIds.includes(r.lessonId)) {
         lessonSet.add(r.lessonId);
@@ -225,7 +244,7 @@ window.HONORS_ENGINE = (function () {
 
     return {
       xp: Number(xp || 0),
-      attempts: sorted.length,
+      attempts: effectiveAttempts,
       bestPct,
       bestBlitzScore,
       blitzAttempts,

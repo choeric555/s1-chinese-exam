@@ -273,6 +273,39 @@ window.STORAGE = (function () {
     return res;
   }
 
+  async function deleteRecordsBatch(ids, onProgress) {
+    const cleanIds = Array.from(new Set((ids || []).map(x => String(x || "").trim()).filter(Boolean)));
+    if (cleanIds.length === 0) return { ok: false, deletedCount: 0, error: "未選擇任何紀錄" };
+    // 先嘗試使用後端一次過批量刪除端點
+    const res = await apiPost("deleteRecordsBatch", { ids: cleanIds });
+    if (res && res.ok) {
+      await fetchAdminData();
+      return { ok: true, deletedCount: Number(res.deletedCount || cleanIds.length) };
+    }
+    // 向下兼容：若 Apps Script 尚未重新部署 deleteRecordsBatch，自動改用單筆 deleteRecord 逐一安全刪除
+    let okCount = 0;
+    for (let i = 0; i < cleanIds.length; i++) {
+      const single = await apiPost("deleteRecord", { id: cleanIds[i] });
+      if (single && single.ok) okCount++;
+      if (typeof onProgress === "function") onProgress(i + 1, cleanIds.length);
+    }
+    await fetchAdminData();
+    return { ok: okCount > 0, deletedCount: okCount, totalRequested: cleanIds.length };
+  }
+
+  function getTodayModeCount(lessonId, modeLabel) {
+    const today = new Date().toISOString().slice(0, 10);
+    const normMode = String(modeLabel || "").replace(/（逾時交卷）|（三面軍令耗盡）|（護榜無效）|（溫習模式）/g, "").trim();
+    return (mem.myRecords || []).filter(r => {
+      if (r.lessonId !== lessonId) return false;
+      const d = String(r.isoTime || "").slice(0, 10);
+      if (d !== today) return false;
+      const rm = String(r.modeLabel || "").replace(/（逾時交卷）|（三面軍令耗盡）|（護榜無效）|（溫習模式）/g, "").trim();
+      if (rm !== normMode) return false;
+      return Number(r.percentage || 0) >= 50;
+    }).length;
+  }
+
   async function addOrUpdateStudent(student) {
     const res = await apiPost("addStudent", student);
     if (res && res.ok) await fetchAdminData();
@@ -382,6 +415,7 @@ window.STORAGE = (function () {
     getPublicMeta: () => mem.publicMeta,
     getMyRecords: () => mem.myRecords,
     getBlitzTodayCount: () => mem.blitzTodayCount,
+    getTodayModeCount,
     getLeaderboards: () => mem.leaderboards,
     getAdminData: () => mem.adminData,
     fetchPublicMeta,
@@ -395,6 +429,7 @@ window.STORAGE = (function () {
     fetchAdminData,
     clearNickname,
     deleteRecord,
+    deleteRecordsBatch,
     addOrUpdateStudent,
     importStudentsFromText,
     deleteStudent,

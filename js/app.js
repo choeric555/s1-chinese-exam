@@ -23,7 +23,8 @@
     teacherLbClass: "all",
     teacherHonorsClass: "all",
     teacherHonorsQuery: "",
-    filters: { role: "all", year: "all", className: "all", lessonId: "all", query: "" }
+    selectedRecordIds: new Set(),
+    filters: { role: "all", year: "all", className: "all", lessonId: "all", suspicious: "all", query: "" }
   };
 
   let timerInterval = null;
@@ -39,6 +40,77 @@
   const topSyncBtn = document.getElementById("topSyncBtn");
   const topHomeBtn = document.getElementById("topHomeBtn");
   const topBrandBtn = document.getElementById("topBrandBtn");
+
+  // ---- 護榜規則與異常紀錄分析共用工具（與後端 google_apps_script.gs 同步） ----
+  function normModeKey(modeLabel) {
+    return String(modeLabel || "")
+      .replace(/（逾時交卷）|（三面軍令耗盡）|（護榜無效）|（溫習模式）/g, "")
+      .trim();
+  }
+
+  function getModeWeight(lessonId, modeLabel) {
+    if (lessonId === "cross_exam") return 1.8;
+    const ml = String(modeLabel || "");
+    if (/短答|長答|創意|語譯短答|綜合|全套|快速/.test(ml)) return 1.5;
+    if (/填充|填表|配對|排序/.test(ml)) return 1.3;
+    return 1.0;
+  }
+
+  function isBlitzRecordValid(r) {
+    if (!r || r.lessonId !== "blitz60") return false;
+    const answeredCount = Number(r.maxScore || 0) > 0 ? Math.round(Number(r.maxScore) / 10) : 0;
+    const correctEst = Math.round((Number(r.percentage || 0) / 100) * answeredCount);
+    if (Number(r.percentage || 0) < 70) return false;
+    if (!(correctEst >= 3 || Number(r.score || 0) >= 30)) return false;
+    if (Number(r.score || 0) > 250) return false;
+    if (answeredCount >= 6 && Number(r.durationSec || 0) > 0 && (Number(r.durationSec) / answeredCount) < 1.2) return false;
+    return true;
+  }
+
+  function enrichAdminRecords(records) {
+    const list = (records || []).map(r => Object.assign({}, r));
+    const chrono = list.slice().sort((a, b) => String(a.isoTime || a.timestamp || "").localeCompare(String(b.isoTime || b.timestamp || "")));
+    const dailySeqMap = {};
+    const seqById = {};
+    chrono.forEach(r => {
+      if (r.role === "student" && r.lessonId !== "blitz60") {
+        const dayKey = String(r.isoTime || "").slice(0, 10) || String(r.timestamp || "").slice(0, 10);
+        const cn = String(r.className || "").toUpperCase();
+        const cno = String(r.classNo || "").replace(/^0+/, "") || "0";
+        const k = `${r.year}_${cn}_${cno}|${dayKey}|${r.lessonId}|${normModeKey(r.modeLabel)}`;
+        dailySeqMap[k] = (dailySeqMap[k] || 0) + 1;
+        seqById[r.id] = dailySeqMap[k];
+      }
+    });
+
+    return list.map(r => {
+      const reasons = [];
+      const seq = seqById[r.id] || 0;
+      if (r.lessonId === "blitz60") {
+        const answeredEst = Number(r.maxScore || 0) > 0 ? Math.round(Number(r.maxScore) / 10) : 0;
+        if (Number(r.percentage || 0) < 70) reasons.push("快答準確率低於70%");
+        if (answeredEst >= 6 && Number(r.durationSec || 0) > 0 && (Number(r.durationSec) / answeredEst) < 1.2) {
+          reasons.push("平均每題低於1.2秒");
+        }
+        if (Number(r.score || 0) > 250) reasons.push("60秒分數異常偏高(>250分)");
+      } else {
+        if (Number(r.percentage || 0) < 50) reasons.push("準確率低於50%有效門檻");
+        const qEst = Array.isArray(r.details) && r.details.length > 0 ? r.details.length : Math.max(1, Math.round(Number(r.maxScore || 0) / 3));
+        if (qEst >= 3 && Number(r.durationSec || 0) > 0 && (Number(r.durationSec) / qEst) < 1.5) {
+          reasons.push("疑似盲撳(平均每題<1.5秒)");
+        }
+        if (seq > 2) {
+          reasons.push(`同日同項重複第${seq}次(溫習模式不重複加分)`);
+        }
+      }
+      const computedReason = reasons.join("；");
+      return Object.assign({}, r, {
+        dailyModeSeq: seq,
+        isSuspicious: reasons.length > 0 || !!r.isSuspicious,
+        suspiciousReason: computedReason || r.suspiciousReason || ""
+      });
+    });
+  }
 
   // ---- 工具函式 ----
   function esc(str) {
@@ -605,12 +677,12 @@
         <div class="challenge-banners">
           <div class="blitz-banner">
             <div>
-              <h2>⚡ 60 秒跨課限時挑戰（護榜防盲撳版）</h2>
-              <p>三面軍令（❤️❤️❤️ 錯 3 題即收兵）＋ 0.8 秒讀題保護 ＋ 答錯扣 3 秒鎖 2.5 秒！準確率 ≥ 70% 且答對 ≥ 3 題才計分入榜，每日快答戰功最多計前 3 場。</p>
+              <h2>⚡ 60 秒跨課限時挑戰（獨立計榜・護榜版）</h2>
+              <p>三面軍令（❤️❤️❤️ 錯 3 題即收兵）＋ 0.8 秒讀題保護 ＋ 答錯扣 3 秒鎖 2.5 秒！準確率 ≥ 70% 且答對 ≥ 3 題即入「60 秒限時榜」（獨立排名，不重複灌水入總積分殿堂榜）。</p>
               <div class="exam-pill-row">
                 <span class="exam-pill">❤️❤️❤️ 三面軍令</span>
                 <span class="exam-pill">🛡️ ≥70% 有效入榜</span>
-                ${!isGuest ? `<span class="exam-pill">📅 今日戰功：${Math.min(3, blitzTodayCount)} / 3 場</span>` : `<span class="exam-pill">⚡ 60秒單次最高分</span>`}
+                <span class="exam-pill">⚡ 專屬 60 秒單次最高榜</span>
               </div>
             </div>
             <button id="btnStartBlitz60" class="btn btn-cinnabar" style="padding:12px 20px;font-size:15px;box-shadow:0 6px 16px rgba(0,0,0,0.25);background:#f59e0b;color:#1f2937;">⚡ 立即開始 60 秒挑戰 ➔</button>
@@ -653,11 +725,11 @@
       `;
     } else if (state.hubTab === "leaderboard") {
       const lbMeta = {
-        all: { title: "👑 總積分榜（殿堂榜）", sub: "去識別化顯示學生自訂暱稱（或遮罩名）及班別，保留長期累積總積分！" },
-        blitz60: { title: "⚡ 60 秒跨課限時挑戰榜", sub: "以「單次最高分」排名（須準確率 ≥ 70% 且答對 ≥ 3 題），杜絕盲撳刷榜！" },
+        all: { title: "👑 總積分榜（殿堂榜）", sub: "同篇同模式每日計首 2 次有效成績（第 3 次起自動為溫習模式不重複加分）；按題型難度加權（選擇 1×・填充配對 1.3×・短長答 1.5×・模擬考 1.8×），60 秒快答獨立分榜！" },
+        blitz60: { title: "⚡ 60 秒跨課限時挑戰榜", sub: "以「單次最高分」獨立排名（須準確率 ≥ 70%、答對 ≥ 3 題且符合護榜上限），不重複計入總積分殿堂榜！" },
         lesson: { title: "📚 單篇專項榮譽榜", sub: "按個別篇章「單次最佳準確率及最高分」排名，每篇都有專屬狀元！" },
         class: { title: "🏫 班際榮譽榜", sub: "以全班平均積分及參與率排名，為自己班級合力搶分！" },
-        growth: { title: "🌱 毅力與進步之星榜", sub: "表揚累計溫習天數、練習次數與成績進步幅度，肯努力就上榜！" },
+        growth: { title: "🌱 毅力與進步之星榜", sub: "表揚累計溫習天數、多元篇章練習與進步幅度（同篇同模式每日最多計 2 次有效練習），肯紮實努力就上榜！" },
         exam: { title: "🔥 100 分跨課小測榜", sub: "以 100 分期考實戰模擬考之個人最高得分排名。" }
       };
       const curMeta = lbMeta[state.lbScope] || lbMeta.all;
@@ -2316,15 +2388,28 @@
     qz.newlyUnlockedBadges = [];
     qz.newlyUnlockedCerts = [];
     qz.blitzCapReached = false;
+    qz.practiceCapReached = false;
+    qz.lowQualityAttempt = false;
 
     if (isStudent && !invalidAttempt) {
-      if (qz.isBlitz && window.STORAGE.getBlitzTodayCount() >= 3) {
-        qz.blitzCapReached = true;
+      let modeSuffix = qz.blitzEndedByLives ? "（三面軍令耗盡）" : (timedOut && !qz.isBlitz ? "（逾時交卷）" : "");
+      if (!qz.isBlitz) {
+        const qCount = qz.results.length;
+        const tooFast = qCount >= 3 && durationSec > 0 && (durationSec / qCount) < 1.5;
+        if (pct < 50 || tooFast) {
+          qz.lowQualityAttempt = true;
+        } else {
+          const todaySameCount = window.STORAGE.getTodayModeCount ? window.STORAGE.getTodayModeCount(qz.lessonId, qz.modeLabel) : 0;
+          if (todaySameCount >= 2) {
+            qz.practiceCapReached = true;
+            modeSuffix += "（溫習模式）";
+          }
+        }
       }
       await window.STORAGE.addRecord({
         lessonId: qz.lessonId,
         lessonTitle: qz.lessonTitle,
-        modeLabel: qz.modeLabel + (qz.blitzEndedByLives ? "（三面軍令耗盡）" : (timedOut && !qz.isBlitz ? "（逾時交卷）" : "")),
+        modeLabel: qz.modeLabel + modeSuffix,
         score: qz.earnedSoFar,
         maxScore: finalMax,
         percentage: pct,
@@ -2365,7 +2450,9 @@
         <h2 class="page-title" style="margin-top:4px;">${qz.blitzEndedByLives ? "三面軍令耗盡・收兵結算" : (qz.timedOut ? "時間到！已自動交卷" : "恭喜完成全部挑戰！")}</h2>
         <p style="color:var(--ink-muted);margin:4px 0 0;">${esc(qz.lessonTitle)} ・ ${esc(qz.modeLabel)}</p>
         ${qz.invalidAttempt ? `<div style="max-width:640px;margin:12px auto 0;padding:12px 14px;border-radius:12px;background:#fee2e2;color:#991b1b;font-size:13.5px;font-weight:700;">🛡️ 護榜提醒：${esc(qz.invalidReason)}</div>` : ""}
-        ${qz.blitzCapReached ? `<div style="max-width:640px;margin:12px auto 0;padding:10px 14px;border-radius:12px;background:#fef3c7;color:#92400e;font-size:13px;font-weight:700;">📅 今日 60 秒快答戰功已達每日 3 場上限（單次最高分仍會更新至 60 秒限時榜，總積分殿堂榜不重複計分）。</div>` : ""}
+        ${qz.lowQualityAttempt ? `<div style="max-width:640px;margin:12px auto 0;padding:12px 14px;border-radius:12px;background:#fee2e2;color:#991b1b;font-size:13.5px;font-weight:700;">🛡️ 護榜提醒：本次準確率低於 50% 或作答過快（平均每題低於 1.5 秒），未達有效練習門檻，不計入總積分與徽章次數。建議先細閱溫習工具箱再挑戰！</div>` : ""}
+        ${qz.practiceCapReached ? `<div style="max-width:640px;margin:12px auto 0;padding:12px 14px;border-radius:12px;background:#fef3c7;color:#92400e;font-size:13.5px;font-weight:700;">📖 溫習模式：今日此篇章此模式已計滿首 2 次榜分，本次為自由溫習，不重複加總積分。歡迎繼續鞏固知識，或挑戰其他篇章／填充／問答模式賺取更高加權積分！</div>` : ""}
+        ${qz.isBlitz && !qz.invalidAttempt ? `<div style="max-width:640px;margin:12px auto 0;padding:10px 14px;border-radius:12px;background:#ede9fe;color:#5b21b6;font-size:13px;font-weight:700;">⚡ 60 秒跨課限時挑戰專屬計入「⚡ 60 秒限時榜」（以單次最高分排名，不重複灌水入總積分殿堂榜）。</div>` : ""}
         <div class="summary-stars">${stars}</div>
 
         <div class="stats-grid" style="max-width:640px;margin:16px auto;">
@@ -2480,8 +2567,14 @@
     const adminData = window.STORAGE.getAdminData();
     const students = adminData.students || [];
     const teachers = adminData.teachers || [];
-    const allRecords = adminData.records || [];
+    const allRecords = enrichAdminRecords(adminData.records || []);
     const settings = window.STORAGE.getSettings();
+
+    // 清理已不存在於雲端紀錄中的勾選 ID
+    const validRecIds = new Set(allRecords.map(r => r.id));
+    [...state.selectedRecordIds].forEach(id => {
+      if (!validRecIds.has(id)) state.selectedRecordIds.delete(id);
+    });
 
     // 套用篩選條件
     const f = state.filters;
@@ -2490,9 +2583,10 @@
       if (f.year !== "all" && String(r.year) !== f.year) return false;
       if (f.className !== "all" && String(r.className) !== f.className) return false;
       if (f.lessonId !== "all" && r.lessonId !== f.lessonId) return false;
+      if (f.suspicious === "flagged" && !r.isSuspicious) return false;
       if (f.query) {
         const q = f.query.toLowerCase();
-        const hay = `${r.name} ${r.email} ${r.className} ${r.classNo} ${r.lessonTitle}`.toLowerCase();
+        const hay = `${r.name} ${r.email} ${r.className} ${r.classNo} ${r.lessonTitle} ${r.modeLabel} ${r.suspiciousReason || ""}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
@@ -2539,7 +2633,7 @@
       });
 
       const chrono = allRecords.filter(r => r.role === "student").slice().sort((a, b) => String(a.isoTime || "").localeCompare(String(b.isoTime || "")));
-      const dailyBlitzCount = {};
+      const dailyModeCount = {};
 
       chrono.forEach(r => {
         const cn = String(r.className || "").toUpperCase();
@@ -2556,25 +2650,37 @@
         }
         const st = stuMap[k];
         st.records.push(r);
-        st.attempts += 1;
         const dayKey = String(r.isoTime || "").slice(0, 10) || String(r.timestamp || "").slice(0, 10);
-        if (dayKey) st.days.add(dayKey);
-        if (r.lessonId) st.lessonSet.add(r.lessonId);
-        st.pcts.push(Number(r.percentage || 0));
 
-        let isBlitzValid = true;
-        let countForXp = true;
+        let isBlitzValid = false;
+        let countForXp = false;
+        let countForEffort = false;
+        const weight = getModeWeight(r.lessonId, r.modeLabel);
+
         if (r.lessonId === "blitz60") {
-          const answeredCount = r.maxScore > 0 ? Math.round(r.maxScore / 10) : 0;
-          const correctEst = Math.round((Number(r.percentage || 0) / 100) * answeredCount);
-          isBlitzValid = Number(r.percentage || 0) >= 70 && (correctEst >= 3 || Number(r.score || 0) >= 30);
-          if (!isBlitzValid) {
-            countForXp = false;
-          } else {
-            const dbk = `${k}|${dayKey}`;
-            dailyBlitzCount[dbk] = (dailyBlitzCount[dbk] || 0) + 1;
-            if (dailyBlitzCount[dbk] > 3) countForXp = false;
+          isBlitzValid = isBlitzRecordValid(r);
+          // 60 秒跨課限時挑戰獨立計入 60 秒限時榜，不灌水入總積分殿堂榜
+          countForXp = false;
+          countForEffort = false;
+        } else {
+          const qEst = Array.isArray(r.details) && r.details.length > 0 ? r.details.length : Math.max(1, Math.round(Number(r.maxScore || 0) / 3));
+          const tooFast = qEst >= 3 && Number(r.durationSec || 0) > 0 && (Number(r.durationSec) / qEst) < 1.5;
+          const isValidPractice = Number(r.percentage || 0) >= 50 && !tooFast;
+          if (isValidPractice) {
+            const dmk = `${k}|${dayKey}|${r.lessonId}|${normModeKey(r.modeLabel)}`;
+            dailyModeCount[dmk] = (dailyModeCount[dmk] || 0) + 1;
+            if (dailyModeCount[dmk] <= 2) {
+              countForXp = true;
+              countForEffort = true;
+            }
           }
+        }
+
+        if (countForEffort) {
+          st.attempts += 1;
+          if (dayKey) st.days.add(dayKey);
+          if (r.lessonId) st.lessonSet.add(r.lessonId);
+          st.pcts.push(Number(r.percentage || 0));
         }
 
         if (countForXp) {
@@ -2582,7 +2688,8 @@
           st.totalMax += Number(r.maxScore || 0);
           const pctRatio = r.maxScore > 0 ? (Number(r.score || 0) / Number(r.maxScore || 1)) : 0;
           const speedBonus = r.durationSec && r.durationSec < 900 && pctRatio >= 0.7 ? 20 : 0;
-          st.xp += Math.round(Number(r.score || 0) * 10 + (pctRatio >= 0.9 ? 30 : pctRatio >= 0.75 ? 15 : 0) + speedBonus);
+          const baseXp = Number(r.score || 0) * 10 + (pctRatio >= 0.9 ? 30 : pctRatio >= 0.75 ? 15 : 0) + speedBonus;
+          st.xp += Math.round(baseXp * weight);
         }
         if (r.lessonId === "cross_exam" && Number(r.score || 0) > st.bestExamScore) {
           st.bestExamScore = Number(r.score || 0);
@@ -2598,9 +2705,9 @@
           const pct = r.maxScore > 0 ? Math.round((Number(r.score || 0) / Number(r.maxScore || 1)) * 100) : Number(r.percentage || 0);
           const cur = st.lessonBest[r.lessonId];
           if (!cur) {
-            st.lessonBest[r.lessonId] = { bestPct: pct, bestScore: Number(r.score || 0), bestMax: Number(r.maxScore || 0), attempts: 1 };
+            st.lessonBest[r.lessonId] = { bestPct: pct, bestScore: Number(r.score || 0), bestMax: Number(r.maxScore || 0), attempts: countForEffort ? 1 : 0 };
           } else {
-            cur.attempts += 1;
+            if (countForEffort) cur.attempts += 1;
             if (pct > cur.bestPct || (pct === cur.bestPct && Number(r.score || 0) > cur.bestScore)) {
               cur.bestPct = pct;
               cur.bestScore = Number(r.score || 0);
@@ -2626,13 +2733,16 @@
     if (state.teacherTab === "records") {
       const years = [...new Set(students.map(s => s.year).concat(allRecords.map(r => r.year).filter(Boolean)))];
       const classes = [...new Set(students.map(s => s.className).concat(allRecords.map(r => r.className).filter(Boolean)))];
+      const flaggedInFilter = filteredRecords.filter(r => r.isSuspicious);
+      const selectedCount = state.selectedRecordIds.size;
+      const allFilteredSelected = filteredRecords.length > 0 && filteredRecords.every(r => state.selectedRecordIds.has(r.id));
 
       tabContent = `
         <div class="card">
           <div class="section-header">
             <div>
               <h3 class="page-title" style="font-size:20px;">📊 學生及訪客表現與使用紀錄</h3>
-              <p class="page-subtitle">可按班別、特定學生或篇章篩選表現，並一鍵匯出至 Google Sheet (CSV) 或純文字報表 (TXT)。</p>
+              <p class="page-subtitle">可按班別、特定學生、篇章或異常刷題狀態篩選，支援勾選批量刪除及一鍵匯出 CSV / TXT。</p>
             </div>
             <div style="display:flex;gap:8px;flex-wrap:wrap;">
               <button id="btnExportCSV" class="btn btn-jade btn-sm">📥 匯出 Google Sheet / CSV</button>
@@ -2660,7 +2770,23 @@
               <option value="blitz60" ${f.lessonId === "blitz60" ? "selected" : ""}>⚡ 60秒跨課限時挑戰</option>
               ${window.APP_CONFIG.lessons.map(l => `<option value="${l.id}" ${f.lessonId === l.id ? "selected" : ""}>《${esc(l.title)}》</option>`).join("")}
             </select>
+            <select id="fltSuspicious" class="form-select">
+              <option value="all" ${f.suspicious === "all" ? "selected" : ""}>全部狀態</option>
+              <option value="flagged" ${f.suspicious === "flagged" ? "selected" : ""}>⚠️ 只看異常／第3次+重複刷題</option>
+            </select>
             <input id="fltQuery" type="text" class="form-input" placeholder="搜尋學生全名／班號／電郵…" value="${esc(f.query)}" />
+          </div>
+
+          <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;margin:10px 0 12px;padding:10px 12px;border-radius:10px;background:#f8fafc;border:1px solid #e2e8f0;">
+            <div style="font-size:13px;color:var(--ink-muted);">
+              篩選共 <strong>${filteredRecords.length}</strong> 筆（含 <strong>${flaggedInFilter.length}</strong> 筆異常／第3次+刷題）｜已勾選 <strong style="color:var(--cinnabar);">${selectedCount}</strong> 筆
+            </div>
+            <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+              <button id="btnSelectFlagged" class="btn btn-soft btn-sm" ${flaggedInFilter.length === 0 ? "disabled" : ""}>🎯 一鍵勾選異常／第3次+刷題 (${flaggedInFilter.length})</button>
+              <button id="btnSelectAllFiltered" class="btn btn-soft btn-sm" ${filteredRecords.length === 0 ? "disabled" : ""}>${allFilteredSelected ? "取消全選本頁" : `☑️ 全選篩選結果 (${filteredRecords.length})`}</button>
+              ${selectedCount > 0 ? `<button id="btnClearSelection" class="btn btn-soft btn-sm">清除勾選</button>` : ""}
+              <button id="btnBatchDelete" class="btn btn-cinnabar btn-sm" ${selectedCount === 0 ? "disabled" : ""}>🗑️ 批量刪除已選 (${selectedCount})</button>
+            </div>
           </div>
 
           ${filteredRecords.length === 0 ? `
@@ -2669,11 +2795,17 @@
             <div class="table-wrap">
               <table class="data-table">
                 <thead>
-                  <tr><th>時間</th><th>身份／班別</th><th>全名</th><th>電郵</th><th>項目與模式</th><th>成績</th><th>用時</th><th>詳情</th></tr>
+                  <tr>
+                    <th style="width:36px;text-align:center;"><input type="checkbox" id="chkAllRecords" ${allFilteredSelected ? "checked" : ""} title="全選／取消全選目前篩選結果" /></th>
+                    <th>時間</th><th>身份／班別</th><th>全名</th><th>電郵</th><th>項目與模式</th><th>成績</th><th>用時</th><th>詳情</th>
+                  </tr>
                 </thead>
                 <tbody>
-                  ${filteredRecords.map(r => `
-                    <tr>
+                  ${filteredRecords.map(r => {
+                    const isChecked = state.selectedRecordIds.has(r.id);
+                    return `
+                    <tr style="${isChecked ? "background:#fff7ed;" : (r.isSuspicious ? "background:#fef2f2;" : "")}">
+                      <td style="text-align:center;"><input type="checkbox" class="rec-select-chk" data-rid="${esc(r.id)}" ${isChecked ? "checked" : ""} /></td>
                       <td style="font-size:12.5px;">${esc(r.timestamp)}</td>
                       <td>${r.role === "student" ? `<span class="tag">${esc(r.year)} ${esc(r.className)}(${esc(r.classNo)})</span>` : `<span class="tag" style="background:var(--amber-light);color:var(--amber);">訪客</span>`}</td>
                       <td><strong>${esc(r.name)}</strong></td>
@@ -2686,7 +2818,8 @@
                         <button class="btn btn-danger-soft btn-sm del-rec-btn" data-rid="${esc(r.id)}" title="刪除此筆紀錄">🗑️ 刪除</button>
                       </td>
                     </tr>
-                  `).join("")}
+                  `;
+                  }).join("")}
                 </tbody>
               </table>
             </div>
@@ -2700,11 +2833,11 @@
       const scopedList = clsFilter === "all" ? fullList : fullList.filter(x => x.className === clsFilter);
       const tScope = state.teacherLbScope || "all";
       const lbMeta = {
-        all: { title: "👑 總積分殿堂榜（老師實名完整版）", sub: "顯示學生全名、班別、班號、自訂暱稱及累積總積分（已套用 60 秒每日最多 3 場護榜規則）。" },
-        blitz60: { title: "⚡ 60 秒跨課限時挑戰榜（老師實名版）", sub: "僅計符合護榜門檻（≥70% 且答對 ≥3 題）之有效紀錄，顯示實名與單次最高分。" },
+        all: { title: "👑 總積分殿堂榜（老師實名完整版）", sub: "顯示實名與累積總積分（已套用：同篇同模式每日計首 2 次、題型難度加權、60 秒快答獨立分榜、低於 50%／盲撳不計分）。" },
+        blitz60: { title: "⚡ 60 秒跨課限時挑戰榜（老師實名版）", sub: "僅計符合護榜門檻（≥70%、答對 ≥3 題且 ≤250 分）之有效紀錄，獨立排名不計入總積分。" },
         lesson: { title: "📚 單篇專項榮譽榜（老師實名版）", sub: "按個別篇章單次最佳準確率及最高得分排名，方便老師檢視各篇掌握度。" },
         class: { title: "🏫 班際榮譽榜（老師實名領軍版）", sub: "比較各班全班平均積分、參與率及班內領軍學生實名。" },
-        growth: { title: "🌱 毅力與進步之星榜（老師實名版）", sub: "按累計打卡日數、練習次數與成績進步幅度排名，表揚勤奮學生。" },
+        growth: { title: "🌱 毅力與進步之星榜（老師實名版）", sub: "按累計打卡日數、有效多元練習（同篇同模式每日最多計 2 次）與進步幅度排名。" },
         exam: { title: "🔥 100 分跨課小測榜（老師實名版）", sub: "顯示 100 分期考實戰模擬考之個人最高得分與實名。" }
       };
       const curMeta = lbMeta[tScope] || lbMeta.all;
@@ -3094,8 +3227,107 @@
       document.getElementById("fltYear").onchange = (e) => { state.filters.year = e.target.value; render(); };
       document.getElementById("fltClass").onchange = (e) => { state.filters.className = e.target.value; render(); };
       document.getElementById("fltLesson").onchange = (e) => { state.filters.lessonId = e.target.value; render(); };
+      const fltSusp = document.getElementById("fltSuspicious");
+      if (fltSusp) fltSusp.onchange = (e) => { state.filters.suspicious = e.target.value; render(); };
       const qInp = document.getElementById("fltQuery");
       qInp.oninput = (e) => { state.filters.query = e.target.value; render(); };
+
+      const chkAll = document.getElementById("chkAllRecords");
+      if (chkAll) {
+        chkAll.onchange = (e) => {
+          if (e.target.checked) {
+            filteredRecords.forEach(r => state.selectedRecordIds.add(r.id));
+          } else {
+            filteredRecords.forEach(r => state.selectedRecordIds.delete(r.id));
+          }
+          render();
+        };
+      }
+      root.querySelectorAll(".rec-select-chk").forEach(chk => {
+        chk.onchange = (e) => {
+          const rid = chk.dataset.rid;
+          if (e.target.checked) state.selectedRecordIds.add(rid);
+          else state.selectedRecordIds.delete(rid);
+          render();
+        };
+      });
+
+      const btnSelFlagged = document.getElementById("btnSelectFlagged");
+      if (btnSelFlagged) {
+        btnSelFlagged.onclick = () => {
+          let added = 0;
+          filteredRecords.forEach(r => {
+            if (r.isSuspicious) {
+              state.selectedRecordIds.add(r.id);
+              added += 1;
+            }
+          });
+          showToast(`🎯 已一鍵勾選 ${added} 筆異常／第 3 次以上重複刷題紀錄！`);
+          render();
+        };
+      }
+      const btnSelAllFlt = document.getElementById("btnSelectAllFiltered");
+      if (btnSelAllFlt) {
+        btnSelAllFlt.onclick = () => {
+          const allSelected = filteredRecords.length > 0 && filteredRecords.every(r => state.selectedRecordIds.has(r.id));
+          if (allSelected) {
+            filteredRecords.forEach(r => state.selectedRecordIds.delete(r.id));
+          } else {
+            filteredRecords.forEach(r => state.selectedRecordIds.add(r.id));
+          }
+          render();
+        };
+      }
+      const btnClearSel = document.getElementById("btnClearSelection");
+      if (btnClearSel) {
+        btnClearSel.onclick = () => {
+          state.selectedRecordIds.clear();
+          render();
+        };
+      }
+      const btnBatchDel = document.getElementById("btnBatchDelete");
+      if (btnBatchDel) {
+        btnBatchDel.onclick = () => {
+          const ids = [...state.selectedRecordIds];
+          if (ids.length === 0) return;
+          const selectedObjs = allRecords.filter(r => state.selectedRecordIds.has(r.id));
+          const previewLines = selectedObjs.slice(0, 8).map(r =>
+            `<li style="margin:3px 0;"><strong>${esc(r.name)}</strong>（${esc(r.className)} ${esc(r.classNo)}號）・${esc(r.lessonTitle)} ${esc(r.modeLabel)}・${r.score}/${r.maxScore}（${esc(r.timestamp)}）</li>`
+          ).join("");
+          const moreNote = selectedObjs.length > 8 ? `<p style="font-size:12.5px;color:var(--ink-muted);margin:6px 0 0;">……以及其餘 ${selectedObjs.length - 8} 筆紀錄</p>` : "";
+          showModal({
+            icon: "🗑️",
+            title: `確定要批量刪除這 ${ids.length} 筆紀錄？`,
+            bodyHtml: `
+              <div style="text-align:left;">
+                <p style="margin:0 0 8px;">以下紀錄將從 Google Sheet 雲端永久移除，並即時重新計算排行榜與徽章：</p>
+                <ul style="margin:0;padding-left:18px;font-size:13px;max-height:220px;overflow-y:auto;">${previewLines}</ul>
+                ${moreNote}
+              </div>
+            `,
+            actions: [
+              { label: "取消", className: "btn btn-soft" },
+              {
+                label: `確認批量刪除 (${ids.length} 筆)`,
+                className: "btn btn-cinnabar",
+                onClick: async () => {
+                  showToast(`⏳ 正在批量刪除 ${ids.length} 筆紀錄，請稍候…`);
+                  const res = await window.STORAGE.deleteRecordsBatch(ids, (done, total) => {
+                    showToast(`⏳ 正在清理紀錄（${done} / ${total}）…`);
+                  });
+                  state.selectedRecordIds.clear();
+                  if (res && res.ok) {
+                    showToast(`🗑️ 已成功批量刪除 ${res.deletedCount || ids.length} 筆紀錄並更新排行榜！`);
+                  } else {
+                    showToast("❌ 批量刪除部分或全部失敗，請重試。");
+                  }
+                  render();
+                }
+              }
+            ]
+          });
+        };
+      }
 
       root.querySelectorAll(".view-rec-btn").forEach(btn => {
         btn.onclick = () => {
